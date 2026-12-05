@@ -46,6 +46,8 @@ class Item:
     path: str
     label: int  # eye: 1 = closed; yawn: 1 = yawning
     group: str
+    source: str = "main"  # "extra" = extra training-only data (never in val/test)
+    mar: float | None = None  # mouth aspect ratio of the face, when it went through the landmarker
 
 
 def folder_label(parts: tuple[str, ...], task: str, overrides: dict[str, int] | None = None) -> int | None:
@@ -77,12 +79,17 @@ def _group_for(path: Path, root: Path) -> tuple[str, str]:
 
 
 def index_folder(
-    root: Path, task: str, overrides: dict[str, int] | None = None, unmatched_label: int | None = None
+    root: Path,
+    task: str,
+    overrides: dict[str, int] | None = None,
+    unmatched_label: int | None = None,
+    source: str = "main",
 ) -> tuple[list[Item], dict]:
     """Walk ``root`` and label every image for ``task`` ("eye" or "yawn").
 
     ``unmatched_label`` labels images whose folders match no keyword (for the yawn task on
     NTHU-DDD, every non-yawning class is a negative: pass 0). ``None`` skips them.
+    ``source="extra"`` marks training-only data: it never enters val or test.
     """
     root = Path(root)
     items: list[Item] = []
@@ -105,9 +112,12 @@ def index_folder(
         if label is None:
             unlabeled[p.parent.relative_to(root).as_posix()] += 1
             continue
-        group, rule = _group_for(p, root)
+        if source == "main":
+            group, rule = _group_for(p, root)
+        else:
+            group, rule = f"{source}/{p.relative_to(root).as_posix()}", "training_only"
         group_rules[rule] += 1
-        items.append(Item(str(p), label, group))
+        items.append(Item(str(p), label, group, source))
     report = {
         "root": str(root),
         "task": task,
@@ -121,25 +131,97 @@ def index_folder(
     return items, report
 
 
+def relabel_by_mar(
+    items: list[Item], hi_quantile: float = 0.95, lo_quantile: float = 0.5
+) -> tuple[list[Item], dict]:
+    """Frame-level yawn labels from video-level ones, using the mouth aspect ratio (MAR).
+
+    NTHU-DDD labels whole videos: most frames of a "yawning" video show a closed mouth. Per
+    person (group), the MAR of their non-yawning videos sets two cut-offs:
+
+    - yawning-video frame with MAR above the ``hi_quantile`` of that person's normal frames
+      (wider open than ~95 % of their talking/neutral frames) → 1 (yawn);
+    - yawning-video frame with MAR at or below their median normal MAR → 0 (mouth closed);
+    - yawning-video frames in between → dropped (ambiguous: the yawn is starting or ending);
+    - every frame of a non-yawning video stays 0, including talking, so the model learns that
+      an open mouth while talking is not a yawn.
+
+    Items without a MAR, or from the extra (already frame-labelled) source, are kept as they are.
+    A person with fewer than 50 normal frames uses the cut-offs of everyone pooled.
+    """
+    neg_by_group: dict[str, list[float]] = {}
+    for i in items:
+        if i.source == "main" and i.mar is not None and i.label == 0:
+            neg_by_group.setdefault(i.group, []).append(i.mar)
+    pooled = sorted(m for v in neg_by_group.values() for m in v)
+    if not pooled:
+        raise ValueError("no normal-video frames with a MAR: run the crop step first")
+
+    def q(vals: list[float], frac: float) -> float:
+        vals = sorted(vals)
+        return vals[min(len(vals) - 1, int(frac * (len(vals) - 1)))]
+
+    cut = {
+        g: (q(v, lo_quantile), q(v, hi_quantile))
+        if len(v) >= 50
+        else (q(pooled, lo_quantile), q(pooled, hi_quantile))
+        for g, v in neg_by_group.items()
+    }
+    default = (q(pooled, lo_quantile), q(pooled, hi_quantile))
+    out, stats = [], Counter()
+    for i in items:
+        if i.source != "main" or i.mar is None or i.label == 0:
+            out.append(i)
+            stats["kept_as_is"] += 1
+            continue
+        lo, hi = cut.get(i.group, default)
+        if i.mar > hi:
+            out.append(i)
+            stats["yawn_frames"] += 1
+        elif i.mar <= lo:
+            out.append(Item(i.path, 0, i.group, i.source, i.mar))
+            stats["closed_mouth_frames_relabelled_0"] += 1
+        else:
+            stats["ambiguous_dropped"] += 1
+    report = {
+        **stats,
+        "cutoffs_per_group": {g: [round(a, 3), round(b, 3)] for g, (a, b) in sorted(cut.items())},
+        "rule": f"yawn if MAR > q{hi_quantile:.2f} of the person's normal frames, 0 if <= q{lo_quantile:.2f}",
+    }
+    return out, report
+
+
 def split_by_group(
     items: list[Item], fractions: tuple[float, float, float] = (0.70, 0.15, 0.15), salt: str = "sajag"
 ) -> dict[str, list[Item]]:
-    """Deterministic group split: the same group always lands in the same split."""
-    out: dict[str, list[Item]] = {"train": [], "val": [], "test": []}
+    """Deterministic group split, sized by **images**, not by number of groups.
+
+    Groups are put in a fixed pseudo-random order (hash of the group id), then test and val are
+    filled until each holds its fraction of the images, and every remaining group goes to train.
+    Each split gets at least one group and train always keeps the rest, so a dataset with only a
+    handful of subjects still trains on most of them (the 5 Dec NTHU run had 4 subjects and the
+    old per-group hash bucket left train with one).
+    """
+    extra = [i for i in items if i.source != "main"]  # extra data: training only
+    items = [i for i in items if i.source == "main"]
     groups = sorted({i.group for i in items})
     if len(groups) < 3:
         raise ValueError(f"need at least 3 groups to split, got {len(groups)}")
-
-    def bucket(g: str) -> str:
-        h = int(hashlib.sha1(f"{salt}:{g}".encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
-        return "train" if h < fractions[0] else "val" if h < fractions[0] + fractions[1] else "test"
-
-    where = {g: bucket(g) for g in groups}
-    for split in ("val", "test"):  # tiny datasets: make sure no split is empty
-        if split not in where.values():
-            where[
-                sorted(groups, key=lambda g: hashlib.sha1(g.encode()).hexdigest())[0 if split == "val" else 1]
-            ] = split
+    size = Counter(i.group for i in items)
+    order = sorted(groups, key=lambda g: hashlib.sha1(f"{salt}:{g}".encode()).hexdigest())
+    total = len(items)
+    where: dict[str, str] = {}
+    pos = 0
+    for split, frac in (("test", fractions[2]), ("val", fractions[1])):
+        got = 0
+        # Leave at least one group for each split still to fill, and at least one for train.
+        while pos < len(order) - (2 if split == "test" else 1) and (got == 0 or got < frac * total):
+            where[order[pos]] = split
+            got += size[order[pos]]
+            pos += 1
+    for g in order[pos:]:
+        where[g] = "train"
+    out: dict[str, list[Item]] = {"train": list(extra), "val": [], "test": []}
     for i in items:
         out[where[i.group]].append(i)
     return out

@@ -45,7 +45,62 @@
       "metrics": {
         "loto_macro_f1": 0.7302933939356724,
         "rules_macro_f1_same_windows": 0.3199386733367316
-      }
+      },
+      "status": "ready for app integration: LOTO macro-F1 0.73 vs rules 0.32 (target 0.80)"
+    },
+    "eye_state": {
+      "path": "models/eye_state/model.json",
+      "format": "tfjs_graph_model",
+      "version": "2026.12.05",
+      "created": "2026-12-05T13:27:01Z",
+      "input_shape": [
+        null,
+        64,
+        64,
+        3
+      ],
+      "output": "p_closed",
+      "dataset": "MRL Eye (Kaggle akashshingha850)",
+      "export_checks": {
+        "quantization": "float16",
+        "metric": "accuracy",
+        "float_keras": 0.875,
+        "tfjs": 0.8733,
+        "drop_points": 0.17,
+        "max_abs_output_diff": 0.062016844749450684,
+        "decision_agreement": 0.9983,
+        "eval_inputs": 600,
+        "size_bytes": 920203,
+        "quantization_ok": true,
+        "size_ok": true
+      },
+      "threshold": 0.52,
+      "input_range": "0-255 greyscale replicated to 3 channels",
+      "crop": "ml/eye_yawn/crops.py (see crop_spec.json)",
+      "metrics": {
+        "test": {
+          "n": 7973,
+          "positives": 2636,
+          "threshold": 0.52,
+          "accuracy": 0.8638,
+          "f1": 0.8226,
+          "auc": 0.9634,
+          "confusion_matrix": [
+            [
+              4369,
+              968
+            ],
+            [
+              118,
+              2518
+            ]
+          ]
+        }
+      },
+      "status": "experimental, not loaded by the app: test accuracy 0.86 vs 0.95 target, 18% of open eyes called closed (ml/reports/eye_state_2026-12-05.json)"
     }
+  },
+  "not_shipped": {
+    "yawn": "failed on held-out subject (test AUC 0.47); Kaggle NTHU copy has 4 subjects and video-level labels. App keeps the MAR rule. Report: ml/reports/yawn_2026-12-05.json"
   }
 }

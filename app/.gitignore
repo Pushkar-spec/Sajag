@@ -1,0 +1,6 @@
+node_modules
+dist
+dev-dist
+public/models/face_landmarker.task
+public/mediapipe-wasm
+*.local

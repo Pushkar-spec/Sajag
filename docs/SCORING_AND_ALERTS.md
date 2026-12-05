@@ -1,0 +1,206 @@
+# Sajag: Scoring, Fusion & Alert Logic
+
+This is the safety core of Sajag. It is **deterministic, rule-based and unit-tested**, and it works even if no ML model loads. ML outputs (`p_closed`, `p_yawn`, CNN class) only sharpen the inputs.
+
+All numbers below are **starting defaults** in `app/src/config/thresholds.ts`. Tune them on replay sessions (`DEMO_AND_EVALUATION.md`), and record every change in that file's header with the reason.
+
+---
+
+## 1. Personal Calibration (10 s)
+
+Runs after the phone is mounted, with the car still and the driver looking at the road.
+
+| Measured | How | Used for |
+| :--- | :--- | :--- |
+| `earOpen` | 80th percentile of EAR over 10 s (ignores normal blinks) | Personal eye-closed threshold |
+| `earClosedThreshold` | `clamp(0.70 × earOpen, 0.15, 0.25)` | Closed-eye test |
+| `marClosed` | Median MAR | Yawn threshold |
+| `neutralYaw`, `neutralPitch` | Median head pose | Look-away and nod detection |
+| `gravityPhone` | Mean of `accelerationIncludingGravity`, normalised | Axis fix (up axis) |
+
+**Quality gates:** face found in ≥ 70% of frames, speed < 2 km/h, accelerometer variance low. Otherwise retry with a voice hint ("Please face the road", "Please stop the car to calibrate"). The forward axis is learned automatically on the first clear acceleration from a stop.
+
+---
+
+## 2. Face Features (per frame)
+
+Landmark indices are MediaPipe Face Landmarker indices.
+
+**Eye Aspect Ratio** for points p1…p6 around one eye:
+```
+EAR = (|p2 − p6| + |p3 − p5|) / (2 · |p1 − p4|)
+right eye: p1..p6 = 33, 160, 158, 133, 153, 144
+left eye:  p1..p6 = 362, 385, 387, 263, 373, 380
+EAR = mean(left, right)
+```
+
+**Mouth Aspect Ratio:**
+```
+MAR = mean(|82 − 87|, |13 − 14|, |312 − 317|) / |78 − 308|
+```
+
+**Head pose:** yaw, pitch and roll in degrees from the facial transformation matrix, minus the calibrated neutral pose.
+
+**Eye closed** for a frame:
+- Rules only: `EAR < earClosedThreshold`
+- With model: `0.5 · [EAR < threshold] + 0.5 · p_closed ≥ 0.5`
+
+---
+
+## 3. Driver-State Episodes (Module 1)
+
+| Episode | Rule (defaults) | Notes |
+| :--- | :--- | :--- |
+| Normal blink | Eyes closed < 400 ms | Ignored |
+| `long_blink` | Eyes closed ≥ 1000 ms and < 2000 ms | The deck's "long blink 1.8 s" example |
+| `microsleep` | Eyes closed ≥ 2000 ms | Safety override (see §6) |
+| PERCLOS | % of frames with eyes closed over the last 60 s | Drowsy ≥ 15%, severe ≥ 30% |
+| `yawn` | `MAR > marClosed + 0.35` (or `p_yawn > 0.7`) for ≥ 2 s | Counted per 5 min |
+| `head_nod` | Pitch drops > 15° below neutral and recovers within 2 s | Counted per 5 min |
+| `look_away` | `|yaw| > 30°` or pitch < −25° (looking down at a phone) for ≥ 2 s | Only when speed > 10 km/h |
+| `face_lost` | No face for ≥ 2 s | Only when speed > 10 km/h |
+
+---
+
+## 4. Fatigue Score F (0–100)
+
+F combines slow fatigue signals with fast distraction signals and takes the higher one.
+
+```
+perclos_n = min(1, PERCLOS_60s / 0.30)
+blink_n   = min(1, long_blinks_5min / 3)
+yawn_n    = min(1, yawns_5min / 3)
+nod_n     = min(1, nods_5min / 2)
+
+fatigue     = 100 · (0.45·perclos_n + 0.20·blink_n + 0.20·yawn_n + 0.15·nod_n)
+distraction = 0 if no look_away / face_lost
+            = 50 at 2 s, rising linearly to 90 at 4 s
+
+F = max(fatigue, distraction)
+F = max(F, 90) for 30 s after a microsleep
+```
+
+---
+
+## 5. Driving Score D (0–100, Module 2)
+
+Vehicle-frame acceleration in g after the axis fix and a 5 Hz low-pass filter. Each event must hold for ≥ 300 ms.
+
+| Event | Rule (from the deck) | Points added | CNN role |
+| :--- | :--- | :--- | :--- |
+| `harsh_brake` | `a_fwd < −0.4 g` | 25 × s | Rejects pothole / speed-breaker spikes (`a_up` dominant) |
+| `rapid_accel` | `a_fwd > +0.3 g` | 15 × s | Confirms |
+| `sharp_turn` | `|a_lat| > 0.4 g`, steady yaw rate | 20 × s | Splits turn vs swerve |
+| `swerve` | `|a_lat| > 0.4 g` with a sign flip within 2 s | 30 × s | Splits turn vs swerve |
+| `speeding` | GPS speed > OSM limit × 1.10 for ≥ 5 s | 10 per 10% over, refreshed each 5 s | None |
+
+`s = min(2, |peak| / threshold)` is the severity scale. When the CNN is loaded, a rule event is kept only if the CNN's top class for that window is not `normal` with probability > 0.8.
+
+```
+D(t) = min(100, Σ points_i · 0.5^((t − t_i) / 60 s))     # half-life 60 s
+```
+
+**Speed limits:** OSM `maxspeed` for the nearest way, cached in IndexedDB. Many Indian roads have no tag, so fall back to conservative, configurable defaults by road class, and treat them as "advisory" in the UI. GPS speed is ignored when `accuracyM > 20`.
+
+---
+
+## 6. Driver Risk Score R & Agreement Rule (Module 3)
+
+```
+R0 = max(F, D) + 0.5 · min(F, D)          # both high → much higher than either alone
+R  = min(100, R0 · night · long_trip)
+night     = 1.10 between 22:00 and 06:00 local time
+long_trip = 1.10 after 2 h of continuous driving
+```
+
+Examples: F = 60, D = 0 → R = 60. F = 60, D = 60 → R = 90 ("a sleepy driver who is also swerving is an emergency").
+
+**Agreement** (from the deck's risk table: "both signals must agree before an alarm"):
+`agree = F ≥ 40 AND D ≥ 30` at any point in the last 30 s.
+
+**Safety overrides** (alarm without agreement). These are kept deliberately narrow because the cost of a miss is a crash:
+1. `microsleep` while speed > 20 km/h.
+2. `look_away` or `face_lost` ≥ 4 s while speed > 40 km/h.
+
+> Design note for the team: the deck says both signals must agree. We keep that for everything except these two cases, because a 2-second eye closure at 60 km/h means about 33 m driven blind, and a smooth highway may produce no driving signal at all. Mention this in the pitch as a deliberate choice.
+
+---
+
+## 7. Alert Ladder (Alert Manager)
+
+| Level | Trigger | Action |
+| :--- | :--- | :--- |
+| **L0** Monitoring | R < 40 | Green status, no sound |
+| **L1** Soft alert | R ≥ 40 | Soft beep + short voice prompt. **Single-signal risk is capped at L1.** |
+| **L2** Alarm | (R ≥ 60 AND agree) OR a safety override | Loud alarm + vibration + full-screen red with large **I'M OK** button |
+| **L3** Rest stop | Two L2 within 15 min, OR R ≥ 75 for 30 s, OR PERCLOS ≥ 30%, OR three L1 within 10 min, OR > 2.5 h driving with F ≥ 40 | Voice: "Take a break, rest stop in N km" with the nearest cached fuel station / rest area / dhaba from OSM; else "Please stop at the next safe place" |
+| **L4** SOS | L2/L3 active and no I'm OK within 30 s, OR a second microsleep within 10 min | 10 s on-screen + voice countdown ("Alerting your family in 10 seconds, press I'm OK to cancel"), then SOS to linked family / fleet via backend; offline fallback is a pre-filled SMS |
+
+**I'm OK button:** clears the current alarm, logs `im_ok`, and starts a 2-minute cooldown **at that level only** (a higher level can still fire). Three I'm OK presses within 20 minutes force an L3 rest-stop suggestion.
+
+**Hysteresis & cooldowns:** a level clears only after R stays 10 points below its trigger for 10 s. The same voice prompt does not repeat within 60 s at L1. L2 alarms are never suppressed by cooldowns.
+
+**Parked:** when speed < 5 km/h for > 30 s, camera-only alerts are capped at L1 (except in replay mode).
+
+**Implementation notes (app/src/alerts/ladder.ts):**
+- The I'm OK cooldown suppresses agreement-based re-entry at that level for 2 minutes; a safety override still fires during the cooldown ("L2 alarms are never suppressed by cooldowns").
+- The rest suggestion forced by three I'm OK presses is a voice prompt only; it does not arm the SOS countdown.
+- PERCLOS only triggers L3 once at least 30 s of face history exists, so a few closed frames at trip start cannot read as "100%".
+- `microsleep` is emitted the moment closure reaches 2 s (not when the eyes reopen), then updated with the final duration under the same event id.
+
+```mermaid
+stateDiagram-v2
+    [*] --> L0
+    L0 --> L1: R ≥ 40
+    L1 --> L2: R ≥ 60 and agree, or override
+    L0 --> L2: override
+    L2 --> L3: repeated L2 / sustained R ≥ 75
+    L1 --> L3: three L1 in 10 min
+    L2 --> L4: no I'm OK in 30 s
+    L3 --> L4: no I'm OK in 30 s
+    L2 --> L0: I'm OK + R falls
+    L3 --> L0: trip paused / R falls
+    L4 --> L0: SOS sent, driver stops
+```
+
+---
+
+## 8. Voice Prompts (`app/public/audio/{en,hi,kn}/`)
+
+Pre-recorded clips, one file per key per language. Kannada and Hindi clips are recorded by native speakers on the team or friends; text below is the source script.
+
+| Key | English | Hindi |
+| :--- | :--- | :--- |
+| `l1_drowsy` | "You seem tired. Stay alert." | "आप थके हुए लग रहे हैं। सतर्क रहें।" |
+| `l1_distracted` | "Eyes on the road, please." | "कृपया सड़क पर ध्यान दें।" |
+| `l1_harsh` | "Please drive smoothly." | "कृपया आराम से गाड़ी चलाएँ।" |
+| `l1_speeding` | "You are over the speed limit." | "आप गति सीमा से तेज़ चल रहे हैं।" |
+| `l2_alarm` | "Wake up! Press I'm OK." | "जागिए! 'मैं ठीक हूँ' दबाइए।" |
+| `l3_rest` | "Take a break. Rest stop in {n} kilometres." | "थोड़ा आराम कीजिए। {n} किलोमीटर पर रुकने की जगह है।" |
+| `l4_countdown` | "Alerting your family in 10 seconds. Press I'm OK to cancel." | "10 सेकंड में आपके परिवार को सूचना भेजी जाएगी। रद्द करने के लिए 'मैं ठीक हूँ' दबाइए।" |
+
+Kannada column: to be written and recorded by a native speaker; do not machine-translate safety prompts without review.
+
+---
+
+## 9. Trip Safety Score (Trip Summary & Dashboard)
+
+```
+penalty_per_hour = (2·harsh_brake + 2·rapid_accel + 2·sharp_turn + 3·swerve
+                    + 1·speeding_minutes + 2·long_blink + 5·microsleep
+                    + 3·L2_alarms + 10·L4_sos) / driving_hours
+safety_score = clamp(100 − penalty_per_hour, 0, 100)
+```
+
+Shown at the end of each trip with the top three reasons and one tip, and synced as part of `TripSummary`.
+
+---
+
+## 10. Required Unit Tests (`app/src/fusion/__tests__/`)
+
+- EAR / MAR on fixed landmark fixtures match the Python implementation to 1e-3.
+- A synthetic 1.8 s eye closure produces exactly one `long_blink` and no `microsleep`.
+- F = 60, D = 60 gives R = 90 and L2; F = 80, D = 0 stays at L1 unless an override fires.
+- Microsleep at 50 km/h reaches L2 within 2.3 s of eye closure, with no driving events.
+- No I'm OK for 30 s at L2 starts the L4 countdown; pressing I'm OK during the countdown cancels SOS.
+- A pothole fixture (`a_up` spike, short `a_fwd` dip) does not produce `harsh_brake` when the CNN is loaded.

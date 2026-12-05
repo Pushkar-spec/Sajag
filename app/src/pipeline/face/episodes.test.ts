@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+import type { DetectorEvent, FaceFeatures } from '../../types';
+import { createFaceState, perclos, stepFace } from './episodes';
+
+const profile = { earClosedThreshold: 0.2, marClosed: 0.1, neutralYawDeg: 0, neutralPitchDeg: 0 };
+let n = 0;
+const ctx = (speedKmh: number | null = 50) => ({ speedKmh, profile, newId: () => `id-${++n}` });
+
+const frame = (t: number, o: Partial<FaceFeatures> = {}): FaceFeatures => ({
+  t,
+  faceFound: true,
+  ear: 0.3,
+  mar: 0.1,
+  yawDeg: 0,
+  pitchDeg: 0,
+  rollDeg: 0,
+  pEyesClosed: null,
+  pYawn: null,
+  ...o,
+});
+
+/** Runs frames at 30 fps; `fn` returns overrides for each time. */
+function run(ms: number, fn: (t: number) => Partial<FaceFeatures>, speed: number | null = 50) {
+  const s = createFaceState();
+  const events: DetectorEvent[] = [];
+  for (let t = 0; t <= ms; t += 1000 / 30) events.push(...stepFace(s, frame(t, fn(t)), ctx(speed)));
+  return { s, events };
+}
+
+const finals = (evs: DetectorEvent[], type: string) => evs.filter((e) => e.type === type && e.final);
+
+describe('face episodes', () => {
+  it('a 1.8 s eye closure gives exactly one long_blink and no microsleep', () => {
+    const { events } = run(5000, (t) => (t >= 1000 && t < 2800 ? { ear: 0.1 } : {}));
+    expect(finals(events, 'long_blink')).toHaveLength(1);
+    expect(events.filter((e) => e.type === 'microsleep')).toHaveLength(0);
+    expect(finals(events, 'long_blink')[0].durationMs).toBeGreaterThanOrEqual(1750);
+  });
+
+  it('normal blinks are ignored', () => {
+    const { events } = run(5000, (t) => (t % 1000 < 200 ? { ear: 0.1 } : {}));
+    expect(events).toHaveLength(0);
+  });
+
+  it('microsleep is emitted the moment closure reaches 2 s, then finalised', () => {
+    const { events } = run(5000, (t) => (t >= 1000 && t < 3500 ? { ear: 0.1 } : {}));
+    const ms = events.filter((e) => e.type === 'microsleep');
+    expect(ms[0].final).toBe(false);
+    expect(ms[0].t + ms[0].durationMs).toBeLessThanOrEqual(3000 + 34);
+    expect(new Set(ms.map((e) => e.id)).size).toBe(1);
+    expect(ms.at(-1)!.final).toBe(true);
+    expect(ms.at(-1)!.durationMs).toBeGreaterThanOrEqual(2450);
+  });
+
+  it('PERCLOS counts closed frames over the window', () => {
+    const { s } = run(10_000, (t) => (t % 1000 < 300 ? { ear: 0.1 } : {}));
+    expect(perclos(s)).toBeGreaterThan(0.25);
+    expect(perclos(s)).toBeLessThan(0.35);
+  });
+
+  it('yawn needs MAR above baseline + 0.35 for 2 s', () => {
+    const short = run(5000, (t) => (t >= 1000 && t < 2500 ? { mar: 0.6 } : {}));
+    expect(short.events.filter((e) => e.type === 'yawn')).toHaveLength(0);
+    const long = run(6000, (t) => (t >= 1000 && t < 4000 ? { mar: 0.6 } : {}));
+    expect(finals(long.events, 'yawn')).toHaveLength(1);
+  });
+
+  it('head nod: quick pitch drop and recovery', () => {
+    const { events } = run(4000, (t) => (t >= 1000 && t < 1800 ? { pitchDeg: -20 } : {}));
+    expect(finals(events, 'head_nod')).toHaveLength(1);
+  });
+
+  it('look_away fires after 2 s only when moving', () => {
+    const moving = run(5000, (t) => (t >= 1000 && t < 4000 ? { yawDeg: 40 } : {}), 50);
+    expect(finals(moving.events, 'look_away')).toHaveLength(1);
+    const parked = run(5000, (t) => (t >= 1000 && t < 4000 ? { yawDeg: 40 } : {}), 0);
+    expect(parked.events).toHaveLength(0);
+  });
+
+  it('face_lost fires after 2 s without a face while moving', () => {
+    const { events } = run(5000, (t) => (t >= 1000 && t < 4000 ? { faceFound: false } : {}));
+    expect(finals(events, 'face_lost')).toHaveLength(1);
+  });
+});

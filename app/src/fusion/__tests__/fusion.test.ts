@@ -1,0 +1,260 @@
+/** Required unit tests from docs/SCORING_AND_ALERTS.md §10 (fusion, ladder, engine). */
+import { describe, expect, it } from 'vitest';
+import { AlertLadder, type LadderInput } from '../../alerts/ladder';
+import { Engine } from '../../engine/Engine';
+import type { CalibrationProfile, FaceFeatures, RiskEvent } from '../../types';
+import { Agreement, DrivingScore, distractionScore, fatigueScore, riskScore } from '../scores';
+import { safetyScore } from '../tripSummary';
+
+const base: LadderInput = {
+  t: 0,
+  R: 0,
+  F: 0,
+  agree: false,
+  override: null,
+  newMicrosleep: false,
+  perclos: 0,
+  drivingMs: 0,
+  speedKmh: 50,
+  replay: false,
+};
+
+function runLadder(l: AlertLadder, from: number, to: number, o: Partial<LadderInput>) {
+  const actions = [];
+  for (let t = from; t <= to; t += 100) actions.push(...l.tick({ ...base, ...o, t }));
+  return actions;
+}
+
+describe('scores', () => {
+  it('F = 60, D = 60 gives R = 90', () => {
+    expect(riskScore(60, 60)).toBe(90);
+    expect(riskScore(60, 0)).toBe(60);
+  });
+  it('night and long trip multiply, capped at 100', () => {
+    expect(riskScore(50, 0, { night: true })).toBeCloseTo(55, 6);
+    expect(riskScore(90, 90, { night: true })).toBe(100);
+  });
+  it('fatigue formula', () => {
+    expect(
+      fatigueScore({
+        perclos: 0.3,
+        longBlinks5min: 3,
+        yawns5min: 3,
+        nods5min: 2,
+        distractionMs: 0,
+        lastMicrosleepT: null,
+        t: 0,
+      }),
+    ).toBe(100);
+    expect(
+      fatigueScore({
+        perclos: 0.15,
+        longBlinks5min: 0,
+        yawns5min: 0,
+        nods5min: 0,
+        distractionMs: 0,
+        lastMicrosleepT: null,
+        t: 0,
+      }),
+    ).toBeCloseTo(22.5, 6);
+    expect(
+      fatigueScore({
+        perclos: 0,
+        longBlinks5min: 0,
+        yawns5min: 0,
+        nods5min: 0,
+        distractionMs: 0,
+        lastMicrosleepT: 0,
+        t: 29_000,
+      }),
+    ).toBe(90);
+  });
+  it('distraction ramps 50 → 90 between 2 s and 4 s', () => {
+    expect(distractionScore(1999)).toBe(0);
+    expect(distractionScore(2000)).toBe(50);
+    expect(distractionScore(3000)).toBe(70);
+    expect(distractionScore(6000)).toBe(90);
+  });
+  it('driving score halves every 60 s', () => {
+    const d = new DrivingScore();
+    d.add(0, 40);
+    expect(d.value(0)).toBe(40);
+    expect(d.value(60_000)).toBeCloseTo(20, 6);
+  });
+  it('agreement holds for 30 s', () => {
+    const a = new Agreement();
+    expect(a.update(0, 45, 35)).toBe(true);
+    expect(a.update(29_000, 0, 0)).toBe(true);
+    expect(a.update(31_000, 0, 0)).toBe(false);
+  });
+});
+
+describe('alert ladder', () => {
+  it('F = 60, D = 60 → R = 90 with agreement → L2', () => {
+    const l = new AlertLadder();
+    const a = new Agreement();
+    l.tick({ ...base, R: riskScore(60, 60), F: 60, agree: a.update(0, 60, 60) });
+    expect(l.level).toBe(2);
+  });
+
+  it('F = 80, D = 0 stays at L1 unless an override fires', () => {
+    const l = new AlertLadder();
+    runLadder(l, 0, 20_000, { R: riskScore(80, 0), F: 80 });
+    expect(l.level).toBe(1);
+    l.tick({ ...base, t: 20_100, R: 80, F: 80, override: 'microsleep' });
+    expect(l.level).toBe(2);
+  });
+
+  it('no I’m OK for 30 s at L2 starts the L4 countdown, I’m OK cancels SOS', () => {
+    const l = new AlertLadder();
+    const acts = runLadder(l, 0, 30_000, { R: 90, F: 60, agree: true });
+    expect(acts.some((a) => a.kind === 'countdown')).toBe(true);
+    expect(l.level).toBe(4);
+    runLadder(l, 30_100, 35_000, { R: 90, F: 60, agree: true });
+    const ok = l.imOk(35_000);
+    expect(ok.some((a) => a.kind === 'im_ok')).toBe(true);
+    const after = runLadder(l, 35_100, 45_000, { R: 0 });
+    expect(after.some((a) => a.kind === 'sos')).toBe(false);
+    expect(l.level).toBe(0);
+  });
+
+  it('countdown expiry sends SOS', () => {
+    const l = new AlertLadder();
+    const acts = runLadder(l, 0, 41_000, { R: 90, F: 60, agree: true });
+    expect(acts.filter((a) => a.kind === 'sos')).toHaveLength(1);
+    expect(l.sosSent).toBe(true);
+  });
+
+  it('hysteresis: level clears only after R stays 10 below the trigger for 10 s', () => {
+    const l = new AlertLadder();
+    runLadder(l, 0, 1000, { R: 45 });
+    expect(l.level).toBe(1);
+    runLadder(l, 1100, 5000, { R: 35 }); // below trigger but not 10 below
+    expect(l.level).toBe(1);
+    runLadder(l, 5100, 14_000, { R: 25 });
+    expect(l.level).toBe(1);
+    runLadder(l, 14_100, 15_200, { R: 25 });
+    expect(l.level).toBe(0);
+  });
+
+  it('I’m OK starts a 2-minute cooldown at that level, but overrides still fire', () => {
+    const l = new AlertLadder();
+    runLadder(l, 0, 1000, { R: 90, F: 60, agree: true });
+    l.imOk(1000);
+    runLadder(l, 1100, 5000, { R: 90, F: 60, agree: true });
+    expect(l.level).toBe(1);
+    l.tick({ ...base, t: 5100, R: 90, override: 'look_away' });
+    // Fires again despite the cooldown; as the second L2 within 15 min it escalates to L3.
+    expect(l.level).toBe(3);
+  });
+
+  it('second microsleep within 10 min goes straight to the SOS countdown', () => {
+    const l = new AlertLadder();
+    l.tick({ ...base, t: 0, R: 90, F: 90, override: 'microsleep', newMicrosleep: true });
+    expect(l.level).toBe(2);
+    l.imOk(1000);
+    l.tick({ ...base, t: 120_000, R: 90, F: 90, override: 'microsleep', newMicrosleep: true });
+    expect(l.level).toBe(4);
+  });
+
+  it('three L1 within 10 min escalate to L3 rest stop', () => {
+    const l = new AlertLadder();
+    let acts: ReturnType<AlertLadder['tick']> = [];
+    for (let k = 0; k < 3; k++) {
+      const t0 = k * 60_000;
+      acts = runLadder(l, t0, t0 + 1000, { R: 45 });
+      runLadder(l, t0 + 1100, t0 + 12_000, { R: 10 });
+    }
+    expect(acts.some((a) => a.kind === 'rest')).toBe(true);
+  });
+
+  it('parked caps camera-only alerts at L1', () => {
+    const l = new AlertLadder();
+    runLadder(l, 0, 31_000, { R: 0, speedKmh: 0 });
+    runLadder(l, 31_100, 40_000, { R: 90, F: 90, speedKmh: 0, override: 'microsleep' });
+    expect(l.level).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------- engine integration
+
+const profile: CalibrationProfile = {
+  createdAt: '2026-12-05T00:00:00Z',
+  earOpen: 0.3,
+  earClosedThreshold: 0.21,
+  marClosed: 0.1,
+  neutralYawDeg: 0,
+  neutralPitchDeg: 0,
+  gravityPhone: [0, 1, 0],
+  forwardPhone: null,
+  quality: 'good',
+};
+const face = (t: number, o: Partial<FaceFeatures> = {}): FaceFeatures => ({
+  t,
+  faceFound: true,
+  ear: 0.3,
+  mar: 0.1,
+  yawDeg: 0,
+  pitchDeg: 0,
+  rollDeg: 0,
+  pEyesClosed: null,
+  pYawn: null,
+  ...o,
+});
+const noon = () => new Date('2026-12-05T12:00:00+05:30');
+
+describe('engine', () => {
+  it('microsleep at 50 km/h reaches L2 within 2.3 s of eye closure, with no driving events', () => {
+    const events: RiskEvent[] = [];
+    const e = new Engine({ profile, wallClock: noon, onEvent: (ev) => events.push(ev) });
+    e.handleGeo({ kind: 'geo', t: 0, lat: 12.97, lon: 77.59, speedKmh: 50, accuracyM: 5, heading: 0 });
+    let l2At: number | null = null;
+    const closeAt = 1000;
+    for (let t = 0; t <= 6000; t += 1000 / 15) {
+      e.handleFace(face(t, t >= closeAt && t < 4000 ? { ear: 0.1 } : {}));
+      if (l2At == null && e.snapshot().level >= 2) l2At = t;
+    }
+    expect(l2At).not.toBeNull();
+    expect(l2At! - closeAt).toBeLessThanOrEqual(2300);
+    expect(events.some((ev) => ['harsh_brake', 'swerve', 'sharp_turn'].includes(ev.type))).toBe(false);
+    expect(events.find((ev) => ev.type === 'microsleep')?.lat).toBe(12.97);
+  });
+
+  it('microsleep while parked stays at L1', () => {
+    const e = new Engine({ profile, wallClock: noon });
+    e.handleGeo({ kind: 'geo', t: 0, lat: 12.97, lon: 77.59, speedKmh: 0, accuracyM: 5, heading: 0 });
+    e.handleGeo({ kind: 'geo', t: 31_000, lat: 12.97, lon: 77.59, speedKmh: 0, accuracyM: 5, heading: 0 });
+    for (let t = 31_000; t <= 37_000; t += 1000 / 15) {
+      e.handleFace(face(t, t >= 32_000 && t < 35_000 ? { ear: 0.1 } : {}));
+    }
+    expect(e.snapshot().level).toBeLessThanOrEqual(1);
+  });
+
+  it('builds a trip summary with a safety score', () => {
+    const e = new Engine({ profile, wallClock: (t) => new Date(Date.UTC(2026, 11, 5, 6) + t) });
+    for (let t = 0; t <= 3000; t += 66) e.handleFace(face(t));
+    const s = e.finish();
+    expect(s.safetyScore).toBe(100);
+    expect(s.tripId).toBe(e.tripId);
+  });
+});
+
+describe('trip safety score', () => {
+  it('penalises per driving hour', () => {
+    const ev = (type: RiskEvent['type']): RiskEvent => ({
+      id: type,
+      tripId: 't',
+      type,
+      startedAt: '',
+      durationMs: 0,
+      severity: 0.5,
+      peakValue: null,
+      riskScore: 0,
+      alertLevel: 0,
+      speedKmh: null,
+      lat: null,
+      lon: null,
+    });
+    expect(safetyScore([ev('harsh_brake'), ev('microsleep')], 1)).toBe(93);
+  });
+});

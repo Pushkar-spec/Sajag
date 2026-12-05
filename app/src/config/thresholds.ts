@@ -1,0 +1,160 @@
+/**
+ * Every threshold and weight used by the detectors, fusion and alert ladder lives here,
+ * with its unit in the name. Defaults come from docs/SCORING_AND_ALERTS.md and the deck.
+ * Detectors must never hard-code a number that belongs in this file.
+ *
+ * Change log (record every tuning change with the reason):
+ * - 2026-12-05: initial defaults from SCORING_AND_ALERTS.md.
+ */
+
+// ---------- Calibration (§1) ----------
+export const CALIBRATION_DURATION_MS = 10_000;
+export const CALIBRATION_EAR_OPEN_PERCENTILE = 0.8;
+export const CALIBRATION_EAR_CLOSED_RATIO = 0.7;
+export const CALIBRATION_EAR_CLOSED_MIN = 0.15;
+export const CALIBRATION_EAR_CLOSED_MAX = 0.25;
+export const CALIBRATION_MIN_FACE_RATIO = 0.7;
+export const CALIBRATION_MAX_SPEED_KMH = 2;
+/** Std-dev of |accelerationIncludingGravity| above this means the car or phone is moving. */
+export const CALIBRATION_MAX_ACC_STD_MS2 = 0.6;
+export const CALIBRATION_MIN_FRAMES = 30;
+
+// ---------- Face episodes (§3) ----------
+export const NORMAL_BLINK_MAX_MS = 400;
+export const LONG_BLINK_MS = 1000;
+export const MICROSLEEP_MS = 2000;
+export const PERCLOS_WINDOW_MS = 60_000;
+export const PERCLOS_DROWSY = 0.15;
+export const PERCLOS_SEVERE = 0.3;
+/** PERCLOS only drives L3 once this much face history exists (avoids a 3-frame "100%"). */
+export const PERCLOS_MIN_COVERAGE_MS = 30_000;
+export const YAWN_MAR_DELTA = 0.35;
+export const YAWN_P_MODEL = 0.7;
+export const YAWN_HOLD_MS = 2000;
+export const HEAD_NOD_PITCH_DEG = 15;
+export const HEAD_NOD_RECOVER_MS = 2000;
+export const LOOK_AWAY_YAW_DEG = 30;
+export const LOOK_DOWN_PITCH_DEG = 25;
+export const LOOK_AWAY_HOLD_MS = 2000;
+export const FACE_LOST_HOLD_MS = 2000;
+export const DISTRACTION_MIN_SPEED_KMH = 10;
+export const EPISODE_COUNT_WINDOW_MS = 5 * 60_000;
+/**
+ * Sign applied to the pitch extracted from MediaPipe's facial transformation matrix so that
+ * looking DOWN is negative. Verify on the first real device test (Go/No-Go gate).
+ */
+export const PITCH_SIGN = -1;
+
+// ---------- Fatigue score F (§4) ----------
+export const F_W_PERCLOS = 0.45;
+export const F_W_LONG_BLINK = 0.2;
+export const F_W_YAWN = 0.2;
+export const F_W_NOD = 0.15;
+export const F_LONG_BLINKS_FULL = 3;
+export const F_YAWNS_FULL = 3;
+export const F_NODS_FULL = 2;
+export const F_DISTRACTION_START_MS = 2000;
+export const F_DISTRACTION_FULL_MS = 4000;
+export const F_DISTRACTION_START = 50;
+export const F_DISTRACTION_FULL = 90;
+export const F_MICROSLEEP_FLOOR = 90;
+export const F_MICROSLEEP_HOLD_MS = 30_000;
+
+// ---------- Driving events (§5) ----------
+export const G_MS2 = 9.80665;
+export const MOTION_LOWPASS_HZ = 5;
+export const MOTION_EVENT_HOLD_MS = 300;
+export const HARSH_BRAKE_G = -0.4;
+export const RAPID_ACCEL_G = 0.3;
+export const SHARP_TURN_G = 0.4;
+export const SWERVE_FLIP_WINDOW_MS = 2000;
+/** If |a_up| exceeds this while a longitudinal event is active, treat it as a pothole / speed breaker. */
+export const POTHOLE_UP_G = 0.5;
+export const SEVERITY_MAX_SCALE = 2;
+export const POINTS_HARSH_BRAKE = 25;
+export const POINTS_RAPID_ACCEL = 15;
+export const POINTS_SHARP_TURN = 20;
+export const POINTS_SWERVE = 30;
+export const POINTS_SPEEDING_PER_10PCT = 10;
+export const DRIVING_HALF_LIFE_MS = 60_000;
+
+// Forward-axis learning (ARCHITECTURE.md §3, M2 axis_fix)
+export const FORWARD_LEARN_MIN_G = 0.08;
+export const FORWARD_LEARN_MAX_START_KMH = 8;
+export const FORWARD_LEARN_SAMPLES = 40;
+
+// ---------- Speeding (§5) ----------
+export const SPEEDING_TOLERANCE = 1.1;
+export const SPEEDING_HOLD_MS = 5000;
+export const SPEEDING_REFRESH_MS = 5000;
+export const GPS_MAX_ACCURACY_M = 20;
+export const OSM_LOOKUP_RADIUS_M = 30;
+export const OSM_MIN_QUERY_INTERVAL_MS = 15_000;
+export const OSM_CACHE_TTL_MS = 30 * 24 * 3600_000;
+/** Conservative advisory limits (km/h) when OSM has no maxspeed tag (common in India). */
+export const DEFAULT_LIMIT_BY_ROAD_KMH: Record<string, number> = {
+  motorway: 100,
+  trunk: 80,
+  primary: 60,
+  secondary: 50,
+  tertiary: 50,
+  unclassified: 40,
+  residential: 30,
+  living_street: 20,
+  service: 20,
+};
+export const DEFAULT_LIMIT_KMH = 50;
+
+// ---------- Risk score & agreement (§6) ----------
+export const R_MIN_WEIGHT = 0.5;
+export const NIGHT_FACTOR = 1.1;
+export const NIGHT_START_HOUR = 22;
+export const NIGHT_END_HOUR = 6;
+export const LONG_TRIP_FACTOR = 1.1;
+export const LONG_TRIP_MS = 2 * 3600_000;
+export const AGREE_F = 40;
+export const AGREE_D = 30;
+export const AGREE_WINDOW_MS = 30_000;
+export const OVERRIDE_MICROSLEEP_MIN_KMH = 20;
+export const OVERRIDE_LOOK_AWAY_MS = 4000;
+export const OVERRIDE_LOOK_AWAY_MIN_KMH = 40;
+
+// ---------- Alert ladder (§7) ----------
+export const L1_RISK = 40;
+export const L2_RISK = 60;
+export const L3_RISK_SUSTAINED = 75;
+export const L3_RISK_SUSTAINED_MS = 30_000;
+export const L3_TWO_L2_WINDOW_MS = 15 * 60_000;
+export const L3_THREE_L1_WINDOW_MS = 10 * 60_000;
+export const L3_LONG_DRIVE_MS = 2.5 * 3600_000;
+export const L3_LONG_DRIVE_F = 40;
+export const L4_NO_OK_MS = 30_000;
+export const L4_COUNTDOWN_MS = 10_000;
+export const L4_SECOND_MICROSLEEP_WINDOW_MS = 10 * 60_000;
+export const IM_OK_COOLDOWN_MS = 2 * 60_000;
+export const IM_OK_FORCE_REST_COUNT = 3;
+export const IM_OK_FORCE_REST_WINDOW_MS = 20 * 60_000;
+export const HYSTERESIS_DROP = 10;
+export const HYSTERESIS_HOLD_MS = 10_000;
+export const VOICE_REPEAT_COOLDOWN_MS = 60_000;
+export const PARKED_SPEED_KMH = 5;
+export const PARKED_HOLD_MS = 30_000;
+
+// ---------- Engine / performance ----------
+export const FUSION_TICK_MS = 100;
+export const LOW_FPS = 10;
+export const IDLE_FACE_FPS = 5;
+export const IDLE_AFTER_STOPPED_MS = 60_000;
+
+// ---------- Trip safety score (§9) ----------
+export const SAFETY_PENALTY: Partial<Record<string, number>> = {
+  harsh_brake: 2,
+  rapid_accel: 2,
+  sharp_turn: 2,
+  swerve: 3,
+  long_blink: 2,
+  microsleep: 5,
+};
+export const SAFETY_PENALTY_SPEEDING_MIN = 1;
+export const SAFETY_PENALTY_L2 = 3;
+export const SAFETY_PENALTY_SOS = 10;

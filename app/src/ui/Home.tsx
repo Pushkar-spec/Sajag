@@ -1,0 +1,129 @@
+/** Home: start a drive, open replay mode, settings and recent trips. */
+import { useEffect, useState } from 'react';
+import { primeAudio } from '../alerts/AlertManager';
+import { requestMotionPermission, LiveSource } from '../sources/LiveSource';
+import { listTrips, type Settings } from '../sync/db';
+import type { SignalSource } from '../sources/SampleBus';
+import type { TripSummary } from '../types';
+import { CloudSettings } from './CloudSettings';
+
+export function Home(props: {
+  settings: Settings;
+  onSettings: (s: Settings) => void;
+  onStart: (source: SignalSource) => void;
+  onReplay: () => void;
+  onEditConsent: () => void;
+  onOpenTrip: (t: TripSummary) => void;
+}) {
+  const { settings } = props;
+  const [trips, setTrips] = useState<TripSummary[]>([]);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    listTrips()
+      .then(setTrips)
+      .catch(() => undefined);
+  }, []);
+
+  const start = async () => {
+    // Must run inside the tap handler: audio unlock and iOS motion permission need a user gesture.
+    primeAudio();
+    const motionOk = await requestMotionPermission();
+    if (!motionOk) setMsg('Motion sensors were not allowed. Driving events will not be detected.');
+    if (!window.isSecureContext) {
+      setMsg('Sajag needs HTTPS for the camera and sensors. Open it from an https:// address.');
+      return;
+    }
+    props.onStart(new LiveSource({ simulatedSpeedKmh: settings.simulatedSpeedKmh }));
+  };
+
+  return (
+    <div className="mx-auto flex min-h-full max-w-md flex-col gap-4 p-6">
+      <header className="flex items-center justify-between">
+        <h1 className="text-3xl font-bold text-emerald-400">Sajag</h1>
+        <span className="text-sm text-slate-400">{settings.driverName || 'Driver'}</span>
+      </header>
+
+      <div className="rounded-xl bg-slate-800 p-4 text-sm text-slate-300">
+        Mount the phone upright on the dashboard, screen facing you, with your face in view. Sajag calibrates
+        for 10 seconds while the car is still, then starts watching.
+      </div>
+
+      <button className="rounded-2xl bg-emerald-500 p-6 text-2xl font-bold text-slate-900" onClick={start}>
+        Start drive
+      </button>
+      <button className="rounded-xl bg-slate-700 p-4 text-lg" onClick={props.onReplay}>
+        Replay a recorded session
+      </button>
+      {msg && <p className="rounded-lg bg-amber-900/50 p-3 text-sm text-amber-200">{msg}</p>}
+
+      <details className="rounded-xl bg-slate-800 p-4 text-sm">
+        <summary className="cursor-pointer font-semibold">Settings</summary>
+        <div className="mt-3 flex flex-col gap-3">
+          <label className="flex items-center justify-between gap-3">
+            <span>
+              Demo: simulate speed (parked demos only)
+              <span className="block text-xs text-slate-400">
+                Replaces GPS speed. Leave off for real drives.
+              </span>
+            </span>
+            <select
+              className="rounded bg-slate-700 p-2"
+              value={settings.simulatedSpeedKmh ?? ''}
+              onChange={(e) =>
+                props.onSettings({
+                  ...settings,
+                  simulatedSpeedKmh: e.target.value === '' ? null : Number(e.target.value),
+                })
+              }
+            >
+              <option value="">Off</option>
+              <option value="30">30 km/h</option>
+              <option value="50">50 km/h</option>
+              <option value="80">80 km/h</option>
+            </select>
+          </label>
+          <label className="flex items-center justify-between">
+            Show debug values (EAR, MAR, head pose, g-force)
+            <input
+              type="checkbox"
+              className="h-5 w-5"
+              checked={settings.showDebug}
+              onChange={(e) => props.onSettings({ ...settings, showDebug: e.target.checked })}
+            />
+          </label>
+          <div className="rounded-lg border border-slate-700 p-3">
+            <div className="mb-2 font-semibold">Sajag cloud (family / fleet)</div>
+            <CloudSettings settings={settings} onChange={props.onSettings} />
+          </div>
+          <button className="rounded bg-slate-700 p-2" onClick={props.onEditConsent}>
+            Language, contact and consent
+          </button>
+        </div>
+      </details>
+
+      <section>
+        <h2 className="mb-2 font-semibold">Recent trips</h2>
+        {trips.length === 0 && <p className="text-sm text-slate-400">No trips yet.</p>}
+        <ul className="flex flex-col gap-2">
+          {trips.slice(0, 10).map((t) => (
+            <li key={t.tripId}>
+              <button
+                className="flex w-full justify-between rounded-lg bg-slate-800 p-3 text-left"
+                onClick={() => props.onOpenTrip(t)}
+              >
+                <span>
+                  {new Date(t.startedAt).toLocaleString()}
+                  <span className="block text-xs text-slate-400">
+                    {t.distanceKm.toFixed(1)} km · {Math.round(t.durationMin)} min
+                  </span>
+                </span>
+                <span className="text-xl font-bold">{t.safetyScore}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
+  );
+}

@@ -43,7 +43,7 @@ def notebook(cells: list[dict]) -> dict:
 SETUP = f'''
 # ---- Settings -------------------------------------------------------------
 REPO_URL = "{REPO}"
-BRANCH = "main"          # use "claude/project-thread-q4u6yh" until the ML pull request is merged
+BRANCH = "main"
 SAVE_TO_DRIVE = False    # True: copy the results to Google Drive as well (survives disconnects)
 # ---------------------------------------------------------------------------
 import os, subprocess, sys
@@ -71,28 +71,64 @@ print("TensorFlow", tf.__version__, "| GPU:", tf.config.list_physical_devices("G
 """
 
 KAGGLE = """
-# Your Kaggle API token stays in this temporary Colab machine only (never in the repo or Drive).
-# Option A (recommended): add Colab secrets KAGGLE_USERNAME and KAGGLE_KEY (key icon, left bar).
-# Option B: you will be asked to upload kaggle.json (Kaggle > Settings > API > Create New Token).
-import json, os, pathlib
-cred = pathlib.Path.home() / ".kaggle" / "kaggle.json"
-if not cred.exists():
-    token = None
+# Your Kaggle token stays in this temporary Colab machine only (never in the repo or Drive).
+# Kaggle > Settings > API gives either a new API token ("KGAT_...") or a legacy kaggle.json.
+# Option A (recommended): Colab secrets (key icon, left bar), with "Notebook access" switched ON:
+#     new token:    KAGGLE_API_TOKEN = KGAT_...
+#     legacy key:   KAGGLE_USERNAME + KAGGLE_KEY
+# Option B: if no secret is readable you are asked to upload kaggle.json (or a .txt file with the token).
+import json, os, pathlib, subprocess
+subprocess.run(["pip", "install", "-q", "-U", "kaggle"], check=True)  # new tokens need a recent kaggle CLI
+home = pathlib.Path.home() / ".kaggle"
+home.mkdir(exist_ok=True)
+
+def save(username=None, key=None):
+    key = (key or "").strip()
+    if key.startswith("KGAT_"):  # new-style API token
+        f = home / "access_token"
+        f.write_text(key)
+    else:  # legacy username + key
+        f = home / "kaggle.json"
+        f.write_text(json.dumps({"username": username, "key": key}))
+    f.chmod(0o600)
+    return f
+
+secrets = {}
+try:
+    from google.colab import userdata
+    for name in ("KAGGLE_API_TOKEN", "KAGGLE_USERNAME", "KAGGLE_KEY"):
+        try:
+            secrets[name] = userdata.get(name)
+        except Exception as e:  # missing secret, or "Notebook access" is off
+            print(f"secret {name}: not readable ({type(e).__name__})")
+except ImportError:
+    pass
+
+if secrets.get("KAGGLE_API_TOKEN"):
+    where = save(key=secrets["KAGGLE_API_TOKEN"])
+elif secrets.get("KAGGLE_KEY"):
+    where = save(secrets.get("KAGGLE_USERNAME"), secrets["KAGGLE_KEY"])
+elif (home / "access_token").exists() or (home / "kaggle.json").exists():
+    where = "existing file in ~/.kaggle"
+else:
+    from google.colab import files
+    print("No readable secret: upload kaggle.json, or a .txt file containing your KGAT_ token.")
+    up = files.upload()
+    name, raw = next(iter(up.items()))
+    text = raw.decode().strip()
     try:
-        from google.colab import userdata
-        token = {"username": userdata.get("KAGGLE_USERNAME"), "key": userdata.get("KAGGLE_KEY")}
-    except Exception:
-        pass
-    if not token or not all(token.values()):
-        from google.colab import files
-        up = files.upload()  # choose kaggle.json
-        token = json.loads(next(iter(up.values())))
-        for name in up:
-            os.remove(name)  # do not leave a copy in /content
-    cred.parent.mkdir(exist_ok=True)
-    cred.write_text(json.dumps(token))
-    cred.chmod(0o600)
-print("Kaggle token ready for user:", json.loads(cred.read_text())["username"])
+        tok = json.loads(text)
+        where = save(tok.get("username"), tok.get("key") or tok.get("token"))
+    except json.JSONDecodeError:
+        where = save(key=text)
+    for n in up:
+        os.remove(n)  # do not leave a copy in /content
+print("token saved:", where)
+check = subprocess.run(
+    ["kaggle", "datasets", "files", "akashshingha850/mrl-eye-dataset", "--page-size", "1"],
+    capture_output=True, text=True,
+)
+print("Kaggle login OK" if check.returncode == 0 else "Kaggle login FAILED:\\n" + check.stdout + check.stderr)
 """
 
 TREE = '''

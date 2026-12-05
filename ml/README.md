@@ -15,19 +15,22 @@ Datasets are never committed (`ml/data/`, `ml/out/` and `kaggle.json` are git-ig
 
 You need a Google account and, for notebook 01, a Kaggle account.
 
-1. **Kaggle token (once).** kaggle.com → your picture → Settings → API → *Create New Token*.
-   This downloads `kaggle.json`. Keep it private; never commit or share it.
+1. **Kaggle token (once).** kaggle.com → your picture → Settings → API → generate a token.
+   New accounts get an API token that starts with `KGAT_`; older ones get a `kaggle.json`
+   (username + key). Either works. Keep it private; never commit or share it.
 2. **Open the notebook in Colab.** Go to colab.research.google.com → *File → Open notebook →
-   GitHub*, paste `https://github.com/Pushkar-spec/Sajag`, pick the branch, and open
+   GitHub*, paste `https://github.com/Pushkar-spec/Sajag`, pick branch `main`, and open
    `ml/notebooks/01_eye_yawn_colab.ipynb` (camera models) or
    `ml/notebooks/02_driving_events_colab.ipynb` (motion model).
-   Until the ML pull request is merged, choose branch `claude/project-thread-q4u6yh` and set
-   `BRANCH` to the same value in the first code cell.
 3. **GPU (notebook 01 only).** *Runtime → Change runtime type → T4 GPU → Save.*
-4. **Token, the safe way.** Click the key icon in Colab's left bar and add two secrets,
-   `KAGGLE_USERNAME` and `KAGGLE_KEY` (the two values inside `kaggle.json`), and allow the
-   notebook to use them. If you skip this, the notebook asks you to upload `kaggle.json`; it is
-   written only to the temporary Colab machine and the uploaded copy is deleted.
+4. **Token, the safe way.** Click the key icon in Colab's left bar, add the secret, and switch
+   **Notebook access** on for it:
+   - `KGAT_` token: one secret, `KAGGLE_API_TOKEN` = the token.
+   - legacy `kaggle.json`: `KAGGLE_USERNAME` and `KAGGLE_KEY`.
+
+   If no secret is readable, the cell says why and asks you to upload `kaggle.json` (or a `.txt`
+   file holding the `KGAT_` token). The token is written only to the temporary Colab machine, the
+   uploaded copy is deleted, and the cell ends with "Kaggle login OK" or the error.
 5. **Rehearse, then run.** Set `QUICK = True` in the download cell for a ~10-minute dry run, then
    set it back to `False` and use *Runtime → Run all*. A full run of notebook 01 takes about
    1 to 1.5 hours on a T4; notebook 02 takes about 5 minutes on CPU.

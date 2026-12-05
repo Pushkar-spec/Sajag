@@ -16,7 +16,7 @@ type Route =
   | { name: 'home' }
   | { name: 'drive'; source: SignalSource }
   | { name: 'replay' }
-  | { name: 'summary'; summary: TripSummary };
+  | { name: 'summary'; summary: TripSummary; report?: unknown };
 
 export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -76,10 +76,18 @@ export default function App() {
         <DriveScreen
           source={route.source}
           settings={settings!}
-          onEnd={(summary) => setRoute(summary ? { name: 'summary', summary } : { name: 'home' })}
+          onEnd={(summary, report) =>
+            setRoute(summary ? { name: 'summary', summary, report } : { name: 'home' })
+          }
         />
       );
     case 'summary':
-      return <SummaryScreen summary={route.summary} onDone={() => setRoute({ name: 'home' })} />;
+      return (
+        <SummaryScreen
+          summary={route.summary}
+          report={route.report}
+          onDone={() => setRoute({ name: 'home' })}
+        />
+      );
   }
 }

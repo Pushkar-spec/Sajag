@@ -2,7 +2,7 @@
  * Replay setup: pick a face video, a sensors.jsonl log and an optional meta.json. The same
  * pipeline then runs on the recording, so drowsiness scenarios are tested without driving.
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { primeAudio } from '../alerts/AlertManager';
 import { ReplaySource } from '../sources/ReplaySource';
 import { parseSensorsJsonl, type ReplayMeta } from '../sources/replayFormat';
@@ -13,14 +13,31 @@ export function ReplaySetup({ onStart, onBack }: { onStart: (s: SignalSource) =>
   const [sensors, setSensors] = useState<File | null>(null);
   const [meta, setMeta] = useState<File | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [samples, setSamples] = useState<string[]>([]);
+  const [sample, setSample] = useState('');
+  const [offsetS, setOffsetS] = useState(0);
+
+  useEffect(() => {
+    fetch(`${import.meta.env.BASE_URL}replays/samples/index.json`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then(setSamples)
+      .catch(() => setSamples([]));
+  }, []);
 
   const start = async () => {
     primeAudio();
     try {
       const m: ReplayMeta = meta ? JSON.parse(await meta.text()) : {};
-      const samples = sensors ? parseSensorsJsonl(await sensors.text(), m.sensorOffsetMs ?? 0) : [];
+      const offset = (m.sensorOffsetMs ?? 0) + offsetS * 1000;
+      let text: string | null = sensors ? await sensors.text() : null;
+      if (!text && sample) {
+        const r = await fetch(`${import.meta.env.BASE_URL}replays/samples/${sample}`);
+        if (!r.ok) throw new Error(`Could not load ${sample}`);
+        text = await r.text();
+      }
+      const log = text ? parseSensorsJsonl(text, offset) : [];
       if (!video) throw new Error('Choose a face video (the face model needs one to calibrate).');
-      onStart(new ReplaySource(video, samples, 1));
+      onStart(new ReplaySource(video, log, 1));
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     }
@@ -40,6 +57,36 @@ export function ReplaySetup({ onStart, onBack }: { onStart: (s: SignalSource) =>
         onPick={setSensors}
         file={sensors}
       />
+      {samples.length > 0 && (
+        <label className="flex flex-col gap-1 rounded-xl bg-slate-800 p-4 text-sm">
+          <span className="font-semibold">…or a synthetic sensor log (marked simulated)</span>
+          <select
+            className="rounded bg-slate-700 p-2"
+            value={sample}
+            onChange={(e) => setSample(e.target.value)}
+          >
+            <option value="">None (face only, speed unknown)</option>
+            {samples.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+          <span className="text-xs text-slate-400">
+            Pair a parked face video with a moving log, e.g. a long-blink video + swerve log = drowsy and
+            swerving.
+          </span>
+        </label>
+      )}
+      <label className="flex items-center justify-between gap-2 rounded-xl bg-slate-800 p-4 text-sm">
+        Shift the sensor log by (seconds)
+        <input
+          type="number"
+          className="w-24 rounded bg-slate-700 p-2"
+          value={offsetS}
+          onChange={(e) => setOffsetS(Number(e.target.value) || 0)}
+        />
+      </label>
       <FilePick
         label="meta.json (optional, for sensorOffsetMs)"
         accept=".json,application/json"

@@ -123,7 +123,8 @@ class Sos(Base):
 class Database:
     def __init__(self, url: str):
         connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
-        self.engine: Engine = create_engine(url, connect_args=connect_args)
+        # pool_pre_ping: serverless instances resume with stale connections.
+        self.engine: Engine = create_engine(url, connect_args=connect_args, pool_pre_ping=True)
         if url.startswith("sqlite"):
             event.listen(self.engine, "connect", _sqlite_pragmas)
         self.SessionLocal = sessionmaker(self.engine, expire_on_commit=False)

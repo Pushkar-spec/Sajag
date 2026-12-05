@@ -2,8 +2,17 @@
 import { EVENT_LABELS } from '../config/i18n';
 import { tipFor, topReasons } from '../fusion/tripSummary';
 import type { TripSummary } from '../types';
+import { download } from '../sources/SessionRecorder';
 
-export function SummaryScreen({ summary, onDone }: { summary: TripSummary; onDone: () => void }) {
+export function SummaryScreen({
+  summary,
+  report,
+  onDone,
+}: {
+  summary: TripSummary;
+  report?: unknown;
+  onDone: () => void;
+}) {
   const s = summary;
   const color =
     s.safetyScore >= 80 ? 'text-emerald-400' : s.safetyScore >= 60 ? 'text-amber-400' : 'text-red-400';
@@ -37,6 +46,14 @@ export function SummaryScreen({ summary, onDone }: { summary: TripSummary; onDon
         )}
       </section>
       <p className="rounded-xl bg-emerald-900/40 p-4 text-sm text-emerald-100">{tipFor(s.counts)}</p>
+      {report != null && (
+        <button
+          className="rounded-xl bg-indigo-600 p-3 font-semibold"
+          onClick={() => download('report.json', JSON.stringify(report, null, 1), 'application/json')}
+        >
+          Download replay report (for evaluate_replay.py)
+        </button>
+      )}
       <button className="rounded-xl bg-emerald-500 p-4 text-lg font-semibold text-slate-900" onClick={onDone}>
         Done
       </button>

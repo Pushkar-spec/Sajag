@@ -149,3 +149,13 @@ def test_demo_seed_powers_the_dashboard(app, client):
     assert trend and all(0 <= (p["safety_score"] or 0) <= 100 for p in trend)
     cells = client.get("/api/v1/hotspots", params={"bbox": "77.4,12.8,77.8,13.1"}, headers=auth).json()
     assert cells and all(c["distinct_drivers"] >= 3 for c in cells)
+
+
+def test_database_url_normalisation(monkeypatch):
+    from app.config import get_settings, normalize_db_url
+
+    assert normalize_db_url("postgres://u:p@h:5432/d") == "postgresql+psycopg://u:p@h:5432/d"
+    assert normalize_db_url("sqlite:///./x.db") == "sqlite:///./x.db"
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("VERCEL", "1")
+    assert get_settings().database_url == "sqlite:////tmp/sajag.db"

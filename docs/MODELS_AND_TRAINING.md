@@ -65,13 +65,27 @@ Brightness ±40%, contrast ±30%, Gaussian noise, motion blur, ±15° rotation, 
 ### Label mapping
 | Sajag class | Ferreira labels | Mendeley labels |
 | :--- | :--- | :--- |
-| `normal` | non-aggressive | normal / safe |
-| `harsh_brake` | aggressive braking | sudden / harsh braking |
-| `rapid_accel` | aggressive acceleration | sudden acceleration |
-| `sharp_turn` | aggressive left / right turn | sharp turn |
-| `swerve` | aggressive left / right lane change | swerve / lane change |
+| `normal` | `evento_nao_agressivo` + unlabelled driving ≥ 1 s from any event | normal / safe |
+| `harsh_brake` | `freada_agressiva` | sudden / harsh braking |
+| `rapid_accel` | `aceleracao_agressiva` | sudden acceleration |
+| `sharp_turn` | `curva_esquerda_agressiva`, `curva_direita_agressiva` | sharp turn |
+| `swerve` | `troca_faixa_esquerda_agressiva`, `troca_faixa_direita_agressiva` | swerve / lane change |
 
-Confirm the Mendeley label names on download and update this table in the same PR.
+Ferreira labels are confirmed (5 Dec). Mendeley could not be downloaded from the build
+environment, so its column and label names are set in a JSON map when the notebook runs
+(`ml/driving_events/generic_csv.py`); update this table once confirmed.
+
+**Ferreira is recorded in the earth frame** (`*_terra.csv`), not the phone frame, so the car's
+heading has to be recovered: integrate the yaw rate, re-anchor it on straight-line
+acceleration/braking segments, and fix the sign with physics (lateral acceleration `v·ω` follows
+the yaw rate). See `ml/driving_events/ferreira.py`. A window takes an event's class when it
+overlaps the event by ≥ 1 s; partial overlaps are dropped.
+
+**Model input contract** (`ml/driving_events/preprocess.py`, fixtures in
+`ml/driving_events/fixtures/`): channels `a_fwd, a_lat, a_up` in g and `w_fwd, w_lat, w_up` in
+deg/s, all in the vehicle frame (lateral = up × forward, so + is left), each low-passed at 5 Hz
+with the app's one-pole filter. The gyro channels are rotated with the same basis as the
+accelerometer.
 
 ### Architecture
 ```text
@@ -92,16 +106,21 @@ About 30k parameters, well under 1 MB. Class weights for imbalance (most windows
 ## 4. Export & On-Device Packaging (`ml/export/`)
 
 ```bash
-# Browser (Phase 1)
-tensorflowjs_converter --input_format=keras \
-  --quantize_uint8 '*' \
-  ml/eye_yawn/out/eye_state.keras app/public/models/eye_state/
+cd ml
+# Browser (Phase 1): Keras → SavedModel → TF.js graph model, uint8 weights, float16 fallback
+python -m export.package --kind eye --run out/eye_state --dest out/models
 
 # Native / in-car (Phase 2): full-integer TFLite with a representative dataset
-python ml/export/to_tflite.py --model ml/eye_yawn/out/eye_state.keras --int8
+python -m export.to_tflite --model out/eye_state/eye_state.keras --out out/eye_state.tflite \
+  --int8 --representative out/eye_state/eval_sample.json
 ```
 
-Export checklist (scripted in `ml/export/verify.py`):
+Keras 3 `.keras` files cannot be read by the TF.js *layers* converter, so models ship as **graph
+models** (`tf.loadGraphModel`). The quantisation check runs the converted model in Node, not a
+simulation; in a smoke test uint8 weights broke MobileNetV2 completely (50 % accuracy) while
+float16 matched the float model, so the float16 fallback matters.
+
+Export checklist (scripted in `ml/export/package.py`):
 - [ ] Quantised model accuracy within **1 point** of the float model on the test set. If not, use `float16` instead.
 - [ ] Each model folder ≤ 5 MB.
 - [ ] A golden-input test: 10 fixed inputs and expected outputs saved to `app/src/pipeline/__fixtures__/`, checked by `vitest` in the browser runtime.
@@ -113,11 +132,17 @@ Export checklist (scripted in `ml/export/verify.py`):
 
 | Field | Eye-state | Yawn | Driving 1D-CNN |
 | :--- | :--- | :--- | :--- |
-| Training data | | | |
-| Test split | | | |
-| Headline metric | | | |
-| Size (quantised) | | | |
+| Training data | MRL Eye (Kaggle mirror) | NTHU-DDD multi-class (Kaggle mirror) | Ferreira, 4 trips, 2,792 windows (69 labelled events) |
+| Test split | by subject, 70/15/15 | by subject or video sequence, 70/15/15 | leave-one-trip-out, pooled |
+| Headline metric | pending Colab run | pending Colab run | macro-F1 **0.73** (rules on the same windows: 0.32) |
+| Size (quantised) | pending | pending | 44 KB (uint8, no loss vs float) |
 | Latency on test phone | | | |
-| Known weaknesses | e.g. sunglasses, very low light | e.g. talking, singing | e.g. potholes, speed breakers |
+| Known weaknesses | e.g. sunglasses, very low light | e.g. talking, singing | rapid_accel F1 0.43 (Ferreira accelerations are mild, ~0.3 g); swerve 0.54 (only 22 windows); one car, one phone; potholes and speed breakers not in data |
+
+Driving per-class F1 (model / rules): normal 0.98 / 0.98, harsh_brake 0.78 / 0.48,
+rapid_accel 0.43 / 0.00, sharp_turn 0.93 / 0.00, swerve 0.54 / 0.15. Full report:
+`ml/reports/driving_events_2026-12-05.json`. The 0.80 target is not met yet; more trips
+(Mendeley, team recordings) are the main lever. The rules score low partly because Ferreira's
+aggressive turns peak around 0.36 g, under the app's 0.4 g threshold.
 
 Known limitation to state honestly in the pitch: an RGB phone camera is weak in very low light. When the face pipeline reports low confidence at night, Sajag shows a "camera limited" badge and leans more on motion signals; Phase 2 adds an IR camera.

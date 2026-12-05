@@ -1,4 +1,5 @@
-# Reference implementation needs only the standard library.
-# Training (docs/MODELS_AND_TRAINING.md) will add: tensorflow, tensorflowjs, opencv-python, numpy, pandas, scikit-learn
+# CI / tests: the reference code and the pure-numpy pre-processing (no TensorFlow needed).
+numpy>=1.26
+pandas>=2.0
 pytest>=8
 ruff>=0.5

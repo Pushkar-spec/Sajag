@@ -1,0 +1,9 @@
+{
+  "name": "sajag-ml-export-check",
+  "private": true,
+  "type": "module",
+  "description": "Runs exported TF.js models in Node for ml/export/verify.py",
+  "dependencies": {
+    "@tensorflow/tfjs": "4.22.0"
+  }
+}

@@ -1,0 +1,172 @@
+{
+  "model": "yawn",
+  "task": "yawn",
+  "positive_class": "yawning",
+  "created": "2026-12-05T13:24:33Z",
+  "input": {
+    "shape": [
+      96,
+      96,
+      3
+    ],
+    "range": "0-255 greyscale x3"
+  },
+  "split_sizes": {
+    "train": 5967,
+    "val": 7208,
+    "test": 7687
+  },
+  "split_groups": {
+    "train": 1,
+    "val": 1,
+    "test": 1
+  },
+  "source": {
+    "root": "/content/data/nthu",
+    "task": "yawn",
+    "n_items": 66521,
+    "labels": {
+      "0": 57659,
+      "1": 8862
+    },
+    "n_groups": 4,
+    "group_rule": {
+      "subject_number": 66521
+    },
+    "folder_labels": {
+      "Multi class/train/drowsy/sleepyCombination": 0,
+      "Multi class/train/drowsy/slowBlinkWithNodding": 0,
+      "Multi class/train/drowsy/yawning": 1,
+      "Multi class/train/notdrowsy": 0
+    },
+    "unlabeled_folders": {},
+    "crops": {
+      "faces_in": 66521,
+      "no_face_or_unreadable": 7,
+      "crops_out": 20862
+    }
+  },
+  "val": {
+    "n": 7208,
+    "positives": 2683,
+    "threshold": 0.62,
+    "accuracy": 0.6192,
+    "f1": 0.6404,
+    "auc": 0.7391,
+    "confusion_matrix": [
+      [
+        2019,
+        2506
+      ],
+      [
+        239,
+        2444
+      ]
+    ]
+  },
+  "test": {
+    "n": 7687,
+    "positives": 2704,
+    "threshold": 0.62,
+    "accuracy": 0.467,
+    "f1": 0.4521,
+    "auc": 0.465,
+    "confusion_matrix": [
+      [
+        1900,
+        3083
+      ],
+      [
+        1014,
+        1690
+      ]
+    ]
+  },
+  "threshold": 0.62,
+  "history": {
+    "head": {
+      "accuracy": [
+        0.5302,
+        0.5648,
+        0.5881,
+        0.6057,
+        0.6172
+      ],
+      "auc": [
+        0.5409,
+        0.5972,
+        0.6263,
+        0.6418,
+        0.6578
+      ],
+      "loss": [
+        0.736,
+        0.6915,
+        0.673,
+        0.6651,
+        0.6565
+      ],
+      "val_accuracy": [
+        0.6013,
+        0.5542,
+        0.4839,
+        0.5136,
+        0.5354
+      ],
+      "val_auc": [
+        0.686,
+        0.7062,
+        0.7231,
+        0.7286,
+        0.7386
+      ],
+      "val_loss": [
+        0.6715,
+        0.7064,
+        0.7801,
+        0.7501,
+        0.7483
+      ]
+    },
+    "fine": {
+      "accuracy": [
+        0.6184,
+        0.6254,
+        0.6404,
+        0.6429
+      ],
+      "auc": [
+        0.6717,
+        0.6807,
+        0.6924,
+        0.6954
+      ],
+      "loss": [
+        0.6467,
+        0.6409,
+        0.6346,
+        0.6329
+      ],
+      "val_accuracy": [
+        0.4896,
+        0.4441,
+        0.4625,
+        0.4512
+      ],
+      "val_auc": [
+        0.739,
+        0.7366,
+        0.7353,
+        0.7323
+      ],
+      "val_loss": [
+        0.7892,
+        0.829,
+        0.8075,
+        0.8169
+      ]
+    }
+  },
+  "train_minutes": 5.0,
+  "params": 411489
+}

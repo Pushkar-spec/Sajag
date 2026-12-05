@@ -132,12 +132,31 @@ Export checklist (scripted in `ml/export/package.py`):
 
 | Field | Eye-state | Yawn | Driving 1D-CNN |
 | :--- | :--- | :--- | :--- |
-| Training data | MRL Eye (Kaggle mirror) | NTHU-DDD multi-class (Kaggle mirror) | Ferreira, 4 trips, 2,792 windows (69 labelled events) |
-| Test split | by subject, 70/15/15 | by subject or video sequence, 70/15/15 | leave-one-trip-out, pooled |
-| Headline metric | pending Colab run | pending Colab run | macro-F1 **0.73** (rules on the same windows: 0.32) |
-| Size (quantised) | pending | pending | 44 KB (uint8, no loss vs float) |
+| Training data | MRL Eye (Kaggle mirror), 84,898 images, 37 people | NTHU-DDD multi-class (Kaggle mirror): only **4 people**, video-level labels | Ferreira, 4 trips, 2,792 windows (69 labelled events) |
+| Test split | by person (run 1: 3 test people) | by person (run 1: 1 train / 1 val / 1 test person) | leave-one-trip-out, pooled |
+| Headline metric (run 1, 5 Dec) | accuracy **0.864**, F1 0.82, AUC 0.96; 18 % of open eyes called closed (target 0.95) | **failed**: test AUC 0.47 (chance), F1 0.45 (target 0.85) | macro-F1 **0.73** (rules on the same windows: 0.32) |
+| Size (quantised) | 0.92 MB (float16; uint8 broke it) | 0.92 MB (float16), not shipped | 44 KB (uint8, no loss vs float) |
 | Latency on test phone | | | |
-| Known weaknesses | e.g. sunglasses, very low light | e.g. talking, singing | rapid_accel F1 0.43 (Ferreira accelerations are mild, ~0.3 g); swerve 0.54 (only 22 windows); one car, one phone; potholes and speed breakers not in data |
+| Known weaknesses | infrared training data vs phone RGB; one test person (s0036) dominates the test split; not yet checked on phone crops | video labels: most frames of a yawning video show a closed mouth; 4 people only | rapid_accel F1 0.43 (Ferreira accelerations are mild, ~0.3 g); swerve 0.54 (only 22 windows); one car, one phone; potholes and speed breakers not in data |
+
+**Status:** neither camera model met its target in run 1, so the app keeps the calibrated EAR
+and MAR rules (reports: `ml/reports/eye_state_2026-12-05.json`, `ml/reports/yawn_2026-12-05.json`).
+The eye model is kept in `ml/artifacts/models/eye_state/` as experimental and is not loaded.
+
+**Run 2 plan (notebook 01, version 2):**
+- Eye: MobileNetV2 α 0.75 (≈ 2.8 MB float16), 80 backbone layers fine-tuned with a cosine
+  learning rate, threshold chosen on validation so at most 5 % of open eyes are called closed,
+  and a simulation of the app's 10 s calibration (each test person gets a personal threshold
+  from 30 of their own open-eye images). Splits are now sized by images, and results are
+  reported per test person.
+- Yawn: frame-level labels from MAR (per person, a yawning-video frame is a yawn only if its
+  MAR is above the 95th percentile of that person's normal frames; closed-mouth frames become
+  negatives; frames in between are dropped). Talking frames from normal videos stay negatives,
+  which the MAR rule alone cannot separate. Adds the frame-labelled Kaggle
+  `dheerajperumandla/drowsiness-dataset` (yawn / no_yawn) for training only, and evaluates
+  leave-one-person-out over all NTHU people.
+- A model goes into the app only if it meets its target; even then it confirms the rule (both
+  must agree) rather than replacing it.
 
 Driving per-class F1 (model / rules): normal 0.98 / 0.98, harsh_brake 0.78 / 0.48,
 rapid_accel 0.43 / 0.00, sharp_turn 0.93 / 0.00, swerve 0.54 / 0.15. Full report:

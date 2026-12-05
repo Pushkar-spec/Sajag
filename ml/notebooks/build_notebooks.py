@@ -175,11 +175,20 @@ exports them for the phone:
 | Model | Data | Input | Output |
 | :-- | :-- | :-- | :-- |
 | `eye_state` | MRL Eye (Kaggle mirror) | 64×64 eye crop | `p_closed` |
-| `yawn` | NTHU-DDD multi-class (Kaggle mirror) | 96×96 mouth crop | `p_yawn` |
+| `yawn` | NTHU-DDD multi-class + Kaggle drowsiness-dataset (training only) | 96×96 mouth crop | `p_yawn` |
 
 **Before you start:** Runtime → Change runtime type → **T4 GPU**. Then Runtime → Run all, and
-answer the Kaggle prompt. A full run takes roughly 1 to 1.5 hours; set `QUICK = True` below for
-a 10-minute rehearsal on a slice of the data.
+answer the Kaggle prompt. A full run takes roughly 1.5 to 2 hours; set `QUICK = True` below for
+a 15-minute rehearsal on a slice of the data.
+
+**Version 2 (after the first run on 5 Dec: eye 86 %, yawn at chance).**
+- Eye: wider MobileNetV2 (α 0.75, about 2.8 MB), 80 layers fine-tuned with a cosine learning
+  rate, threshold chosen so at most 5 % of open eyes are called closed, and a simulation of the
+  app's personal 10 s calibration. Results are shown per test person.
+- Yawn: NTHU labels whole videos, so frames are relabelled with the mouth aspect ratio (only
+  wide-open frames of yawning videos count as yawns; closed-mouth ones become "no yawn"), a small
+  frame-labelled Kaggle set is added for training only, and the model is tested
+  leave-one-person-out over all NTHU people.
 
 **What you get:** a zip with `models/eye_state/`, `models/yawn/`, `models/manifest.json`,
 `models/crop_spec.json` and the training reports. The `models/` folder goes into
@@ -189,6 +198,8 @@ a 10-minute rehearsal on a slice of the data.
 University (Weng, Lai and Lai, *Driver Drowsiness Detection via a Hierarchical Temporal Deep
 Belief Network*, ACCV 2016 workshops) and is for non-commercial research use; please cite it.
 MRL Eye was created by the Media Research Lab, VŠB Technical University of Ostrava (Fusek, 2018).
+The extra yawn images come from the Kaggle dataset `dheerajperumandla/drowsiness-dataset`; check
+its licence on Kaggle. It is used for training only and never redistributed.
 Datasets are downloaded into this temporary machine only and must never be committed.
 """),
             md("## 1 · Get the code"),
@@ -200,6 +211,7 @@ Datasets are downloaded into this temporary machine only and must never be commi
 QUICK = False  # True: small slices for a fast rehearsal
 !kaggle datasets download -d akashshingha850/mrl-eye-dataset -p /content/data/mrl --unzip -q
 !kaggle datasets download -d samymesbah/nthu-dataset-ddd-multi-class -p /content/data/nthu --unzip -q
+!kaggle datasets download -d dheerajperumandla/drowsiness-dataset -p /content/data/yawn_extra --unzip -q
 !du -sh /content/data/*
 """),
             code(
@@ -207,6 +219,7 @@ QUICK = False  # True: small slices for a fast rehearsal
                 + """
 print("MRL Eye:"); show_tree("/content/data/mrl")
 print("\\nNTHU-DDD:"); show_tree("/content/data/nthu")
+print("\\nExtra yawn images:"); show_tree("/content/data/yawn_extra")
 """
             ),
             md("""
@@ -215,6 +228,10 @@ print("\\nNTHU-DDD:"); show_tree("/content/data/nthu")
 MRL file names carry the subject and the eye state, so labels and the **by-subject** split come
 from the names. The dry run prints the result first: check that both labels have thousands of
 images and that the group rule is `mrl_subject`.
+
+The training printout ends with three lines to read: plain test accuracy, accuracy **with
+personal calibration** (what the app would see after its 10 s calibration), and whether the
+95 % target is met. `report.json` also lists every test person separately.
 """),
             code("""
 !python -m eye_yawn.prepare --task eye --root /content/data/mrl --out out/eye_index.json --dry-run
@@ -229,16 +246,24 @@ if QUICK:
     json.dump(idx, open("out/eye_index.json", "w"))
 """),
             code("""
-EPOCHS = "--epochs-head 1 --epochs-fine 1" if QUICK else "--epochs-head 5 --epochs-fine 10"
-!python -m eye_yawn.train --task eye --index out/eye_index.json --out out/eye_state {EPOCHS}
+EYE_EPOCHS = "--epochs-head 1 --epochs-fine 1" if QUICK else "--epochs-head 4 --epochs-fine 15"
+!python -m eye_yawn.train --task eye --index out/eye_index.json --out out/eye_state {EYE_EPOCHS} \\
+    --alpha 0.75 --unfreeze 80 --fine-lr 5e-5 --max-fpr 0.05 --calib-n 30
 """),
             md("""
 ## 4 · Yawn model (NTHU-DDD)
 
 NTHU frames are whole faces. Each frame goes through the same MediaPipe Face Landmarker the phone
-uses, and the mouth crop is cached. The dry run shows which folder became **1 = yawning**: every
-folder whose name contains "yawn" (but not "no yawn"). All other classes are negatives. If a
-folder is labelled wrongly, add `--override FolderName=0` (or `=1`) to both commands.
+uses, and the mouth crop is cached together with the frame's mouth aspect ratio (MAR). The dry
+run shows which folder became **1 = yawning**: every folder whose name contains "yawn" (but not
+"no yawn"). All other classes are negatives. The extra set's `yawn` / `no_yawn` folders are listed
+too (its `Open` / `Closed` eye folders are ignored). If a folder is labelled wrongly, add
+`--override FolderName=0` (or `=1`) to both commands.
+
+`--relabel-mar` then keeps, per person, only the yawning-video frames whose mouth is open wider
+than 95 % of that person's normal frames as yawns, turns closed-mouth frames of yawning videos
+into "no yawn", and drops the frames in between. Check the printed counts: there should be
+at least a few hundred yawn frames.
 
 If **no folder is labelled 1**, this Kaggle copy has no yawning class: stop here, keep the
 eye model, and the app keeps using its mouth-opening rule for yawns.
@@ -249,23 +274,29 @@ import mediapipe; print("mediapipe", mediapipe.__version__)
 # If pip asks you to restart the session: Runtime > Restart session, then run all cells again.
 """),
             code("""
-!python -m eye_yawn.prepare --task yawn --root /content/data/nthu --out out/yawn_index.json --unmatched-negative --dry-run
+!python -m eye_yawn.prepare --task yawn --root /content/data/nthu --out out/yawn_index.json --unmatched-negative \\
+    --extra-root /content/data/yawn_extra --dry-run
 """),
             code("""
-LIMIT = 1500 if QUICK else 12000   # faces per label to crop (about 10 ms each)
+LIMIT = 1500 if QUICK else 15000   # faces per label to crop (about 10 ms each)
 !python -m eye_yawn.prepare --task yawn --root /content/data/nthu --out out/yawn_index.json \\
-    --unmatched-negative --crop-cache /content/data/crops/mouth \\
-    --landmarker /content/data/face_landmarker.task --limit-per-label {LIMIT}
+    --unmatched-negative --extra-root /content/data/yawn_extra --relabel-mar \\
+    --crop-cache /content/data/crops/mouth --landmarker /content/data/face_landmarker.task --limit-per-label {LIMIT}
 """),
             code("""
-!python -m eye_yawn.train --task yawn --index out/yawn_index.json --out out/yawn {EPOCHS}
+# Leave-one-person-out: one model per NTHU person (trained on the others + extra images), then a
+# final model for export. About 8 minutes per person on a T4.
+YAWN_EPOCHS = "--epochs-head 1 --epochs-fine 1" if QUICK else "--epochs-head 3 --epochs-fine 8"
+!python -m eye_yawn.train --task yawn --index out/yawn_index.json --out out/yawn --loso {YAWN_EPOCHS} \\
+    --alpha 0.35 --unfreeze 60 --fine-lr 5e-5
 """),
             md("""
 ## 5 · Export for the phone and verify
 
 Converts each model to TF.js with uint8 weights, runs the **converted** model in Node on held-out
-crops and compares it with the float model. If quantisation costs more than 1 accuracy point it
-re-exports as float16 automatically. Also checks size (≤ 5 MB) and writes golden fixtures.
+crops and compares it with the float model. If quantisation moves accuracy by more than 1 point,
+changes more than 2 % of decisions or shifts any score by more than 0.15, it re-exports as
+float16 automatically. Also checks size (≤ 5 MB) and writes golden fixtures.
 """),
             code("""
 !python -m export.package --kind eye  --run out/eye_state --dest out/models --dataset "MRL Eye (Kaggle akashshingha850)"
@@ -279,10 +310,17 @@ for name in ("eye_state", "yawn"):
     except FileNotFoundError:
         continue
     m = json.load(open("out/models/manifest.json"))["models"].get(name, {})
-    t = r["test"]
-    print(f"{name:10s} test acc {t['accuracy']:.3f}  F1 {t['f1']:.3f}  AUC {t['auc']}  threshold {r['threshold']}"
-          f"  | groups train/val/test {r['split_groups']}  | export {m.get('export_checks', {}).get('quantization')}"
-          f" {m.get('export_checks', {}).get('size_bytes', 0) / 1e6:.2f} MB")
+    t, c = r["test"], r.get("calibrated")
+    print(f"\\n{name}: test acc {t['accuracy']:.3f}  F1 {t['f1']:.3f}  AUC {t['auc']}  "
+          f"false alarms {t['false_positive_rate']}  recall {t['recall']}  threshold {r['threshold']}")
+    if c:
+        print(f"  with personal calibration: acc {c['accuracy']:.3f}  F1 {c['f1']:.3f}  "
+              f"false alarms {c['false_positive_rate']}  recall {c['recall']}")
+    for person, g in t.get("per_group", {}).items():
+        print(f"  {person:12s} n={g['n']:5d}  acc {g['accuracy']}  false alarms {g['false_positive_rate']}  recall {g['recall']}")
+    print("  meets target:", r["meets_target"], r["target"],
+          "| export", m.get("export_checks", {}).get("quantization"),
+          f"{m.get('export_checks', {}).get('size_bytes', 0) / 1e6:.2f} MB")
 print("Targets (goals, not promises): eye accuracy ≥ 0.95, yawn F1 ≥ 0.85 on held-out subjects.")
 """),
             md(

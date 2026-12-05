@@ -1,0 +1,51 @@
+{
+  "models": {
+    "driving_events": {
+      "path": "models/driving_events/model.json",
+      "format": "tfjs_graph_model",
+      "version": "2026.12.05",
+      "created": "2026-12-05T12:03:12Z",
+      "input_shape": [
+        null,
+        100,
+        6
+      ],
+      "output": "class_probs",
+      "dataset": "Ferreira driverBehaviorDataset (4 trips, github.com/jair-jr/driverBehaviorDataset)",
+      "export_checks": {
+        "quantization": "uint8",
+        "metric": "macro_f1",
+        "float_keras": 0.9804,
+        "tfjs": 0.9804,
+        "drop_points": 0.0,
+        "max_abs_output_diff": 0.11236661672592163,
+        "decision_agreement": 1.0,
+        "eval_inputs": 600,
+        "size_bytes": 44672,
+        "quantization_ok": true,
+        "size_ok": true,
+        "eval_note": "windows from all trips, training ones included: checks quantisation only"
+      },
+      "classes": [
+        "normal",
+        "harsh_brake",
+        "rapid_accel",
+        "sharp_turn",
+        "swerve"
+      ],
+      "channels": [
+        "a_fwd",
+        "a_lat",
+        "a_up",
+        "w_fwd",
+        "w_lat",
+        "w_up"
+      ],
+      "preprocess": "ml/driving_events/preprocess.py (50 Hz, 2 s windows, vehicle frame, 5 Hz low-pass)",
+      "metrics": {
+        "loto_macro_f1": 0.7302933939356724,
+        "rules_macro_f1_same_windows": 0.3199386733367316
+      }
+    }
+  }
+}

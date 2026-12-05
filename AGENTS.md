@@ -31,7 +31,7 @@ The problem statement asks for three things. Sajag maps one module to each:
 
 | Component | Library / Tool | Requirements & Notes |
 | :--- | :--- | :--- |
-| **ML training** | Python 3.11, TensorFlow 2.x / Keras, OpenCV, NumPy, pandas, scikit-learn | Notebooks allowed for exploration only. Training must be reproducible from `ml/train_*.py` scripts. |
+| **ML training** | Python 3.11, TensorFlow 2.x / Keras, OpenCV, NumPy, pandas, scikit-learn | Notebooks only drive the scripts (Colab runners in `ml/notebooks/`). Training must be reproducible from the `ml/*/train.py` modules. |
 | **Model export** | `tensorflowjs` converter (browser), TFLite (Phase 2 / native) | Quantised (`uint8` or `float16`). Each model **≤ 5 MB**. |
 | **Face landmarks** | `@mediapipe/tasks-vision` (Face Landmarker) | 478 landmarks incl. iris, plus facial transformation matrix for head pose. Model file is bundled, not fetched from a CDN at runtime. |
 | **On-device inference** | `@tensorflow/tfjs` (WebGL backend, WASM fallback) | Models loaded from `/models/` and cached by the service worker. |

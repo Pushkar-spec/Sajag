@@ -16,6 +16,10 @@ __pycache__/
 .env
 ml/data/*
 !ml/data/.gitkeep
+ml/out/
+ml/export/node_modules/
+kaggle.json
+*.npz
 replays/**/*.webm
 replays/**/*.mp4
 

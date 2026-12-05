@@ -142,6 +142,12 @@ Examples: F = 60, D = 0 → R = 60. F = 60, D = 60 → R = 90 ("a sleepy driver 
 
 **Parked:** when speed < 5 km/h for > 30 s, camera-only alerts are capped at L1 (except in replay mode).
 
+**Implementation notes (app/src/alerts/ladder.ts):**
+- The I'm OK cooldown suppresses agreement-based re-entry at that level for 2 minutes; a safety override still fires during the cooldown ("L2 alarms are never suppressed by cooldowns").
+- The rest suggestion forced by three I'm OK presses is a voice prompt only; it does not arm the SOS countdown.
+- PERCLOS only triggers L3 once at least 30 s of face history exists, so a few closed frames at trip start cannot read as "100%".
+- `microsleep` is emitted the moment closure reaches 2 s (not when the eyes reopen), then updated with the final duration under the same event id.
+
 ```mermaid
 stateDiagram-v2
     [*] --> L0

@@ -58,31 +58,26 @@ Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Quick start
 
-> Commands below are the intended setup; they become valid as each folder is built.
-
 ```bash
-# 1. Backend
+# 1. Backend (FastAPI + SQLite)
 cd backend
 python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 cp .env.example .env            # DATABASE_URL=sqlite:///./sajag.db
 uvicorn app.main:app --reload --port 8000
+python -m app.cli create-viewer --kind fleet --name "Demo Fleet"   # prints a viewer token + invite code
+pytest -q
 
 # 2. Driver app (needs HTTPS for camera + motion sensors on a phone)
 cd app
-npm install
-npm run dev -- --host           # open the https:// URL on the phone, then "Add to Home screen"
+npm install                     # also downloads the MediaPipe face model (postinstall)
+npm run dev                     # serves https://<LAN-IP>:5173 with a self-signed cert; open it on the phone
+npm test                        # detector, fusion, ladder and engine unit tests
 
-# 3. Dashboard
-cd dashboard
-npm install
-npm run dev
+# 3. Dashboard: Phase 2 (see docs/ROADMAP_AND_TASKS.md)
 
-# 4. ML (optional: pre-exported models ship in app/public/models)
-cd ml
-pip install -r requirements.txt
-python eye_yawn/train.py --config eye_yawn/config.yaml
-python export/to_tfjs.py --all
+# 4. ML reference + fixtures (training scripts arrive with the datasets)
+python ml/reference/features.py --write-fixtures
 ```
 
 ### Try it without driving

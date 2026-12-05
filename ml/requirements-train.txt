@@ -1,0 +1,10 @@
+# Training and export (Colab already ships tensorflow, keras, scikit-learn, opencv, pandas).
+# Install the converter WITHOUT its extras, or pip may replace TensorFlow:
+#   pip install --no-deps tensorflowjs==4.22.0
+#   pip install --no-deps "tf_keras~=<your TF major.minor>.0"   # if not already installed
+tensorflow>=2.16
+scikit-learn>=1.3
+opencv-python-headless>=4.8
+mediapipe>=0.10.14   # yawn crops only
+numpy>=1.26
+pandas>=2.0

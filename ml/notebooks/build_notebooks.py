@@ -1,0 +1,369 @@
+"""Generates the Colab notebooks from plain Python so they stay reviewable in diffs.
+
+python ml/notebooks/build_notebooks.py
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = "https://github.com/Pushkar-spec/Sajag.git"
+
+
+def md(text: str) -> dict:
+    return {"cell_type": "markdown", "metadata": {}, "source": text.strip("\n").splitlines(keepends=True)}
+
+
+def code(text: str) -> dict:
+    return {
+        "cell_type": "code",
+        "execution_count": None,
+        "metadata": {},
+        "outputs": [],
+        "source": text.strip("\n").splitlines(keepends=True),
+    }
+
+
+def notebook(cells: list[dict]) -> dict:
+    return {
+        "cells": cells,
+        "metadata": {
+            "accelerator": "GPU",
+            "colab": {"provenance": [], "gpuType": "T4"},
+            "kernelspec": {"display_name": "Python 3", "name": "python3"},
+            "language_info": {"name": "python"},
+        },
+        "nbformat": 4,
+        "nbformat_minor": 0,
+    }
+
+
+SETUP = f'''
+# ---- Settings -------------------------------------------------------------
+REPO_URL = "{REPO}"
+BRANCH = "main"          # use "claude/project-thread-q4u6yh" until the ML pull request is merged
+SAVE_TO_DRIVE = False    # True: copy the results to Google Drive as well (survives disconnects)
+# ---------------------------------------------------------------------------
+import os, subprocess, sys
+os.chdir("/content")
+if not os.path.exists("/content/Sajag"):
+    subprocess.run(["git", "clone", "--depth", "1", "-b", BRANCH, REPO_URL, "/content/Sajag"], check=True)
+else:
+    subprocess.run(["git", "-C", "/content/Sajag", "pull", "--ff-only"], check=False)
+os.chdir("/content/Sajag/ml")
+sys.path.insert(0, "/content/Sajag/ml")
+print(subprocess.run(["git", "log", "--oneline", "-1"], capture_output=True, text=True).stdout)
+'''
+
+INSTALL = """
+# TF.js converter without its heavy extras (JAX, TF-DF), which would replace Colab's TensorFlow.
+import tensorflow as tf, importlib.util
+tf_minor = ".".join(tf.__version__.split(".")[:2])
+pkgs = ["tensorflowjs==4.22.0"]
+if importlib.util.find_spec("tf_keras") is None:
+    pkgs.append(f"tf_keras~={tf_minor}.0")
+PKGS = " ".join(pkgs)
+!pip install -q --no-deps {PKGS}
+!npm install --silent --prefix /content/Sajag/ml/export
+print("TensorFlow", tf.__version__, "| GPU:", tf.config.list_physical_devices("GPU") or "none (Runtime > Change runtime type > T4 GPU)")
+"""
+
+KAGGLE = """
+# Your Kaggle API token stays in this temporary Colab machine only (never in the repo or Drive).
+# Option A (recommended): add Colab secrets KAGGLE_USERNAME and KAGGLE_KEY (key icon, left bar).
+# Option B: you will be asked to upload kaggle.json (Kaggle > Settings > API > Create New Token).
+import json, os, pathlib
+cred = pathlib.Path.home() / ".kaggle" / "kaggle.json"
+if not cred.exists():
+    token = None
+    try:
+        from google.colab import userdata
+        token = {"username": userdata.get("KAGGLE_USERNAME"), "key": userdata.get("KAGGLE_KEY")}
+    except Exception:
+        pass
+    if not token or not all(token.values()):
+        from google.colab import files
+        up = files.upload()  # choose kaggle.json
+        token = json.loads(next(iter(up.values())))
+        for name in up:
+            os.remove(name)  # do not leave a copy in /content
+    cred.parent.mkdir(exist_ok=True)
+    cred.write_text(json.dumps(token))
+    cred.chmod(0o600)
+print("Kaggle token ready for user:", json.loads(cred.read_text())["username"])
+"""
+
+TREE = '''
+def show_tree(root, depth=3):
+    """Folders with image counts, so you can check the labels before training."""
+    import os
+    root = os.path.abspath(root)
+    for dirpath, dirnames, filenames in sorted(os.walk(root)):
+        level = dirpath[len(root):].count(os.sep)
+        if level > depth:
+            continue
+        imgs = sum(f.lower().endswith((".png", ".jpg", ".jpeg", ".bmp")) for f in filenames)
+        other = [f for f in filenames if not f.lower().endswith((".png", ".jpg", ".jpeg", ".bmp"))][:3]
+        print("  " * level + os.path.basename(dirpath) + "/", f"({imgs} images)" if imgs else "", other or "")
+        dirnames.sort()
+'''
+
+SAVE = """
+import shutil, time
+stamp = time.strftime("%Y%m%d-%H%M")
+bundle = f"/content/sajag_{{name}}_{{stamp}}"
+shutil.make_archive(bundle, "zip", "/content/Sajag/ml/out")
+print("bundle:", bundle + ".zip")
+if SAVE_TO_DRIVE:
+    from google.colab import drive
+    drive.mount("/content/drive")
+    os.makedirs("/content/drive/MyDrive/sajag", exist_ok=True)
+    shutil.copy(bundle + ".zip", "/content/drive/MyDrive/sajag/")
+    print("copied to Drive: MyDrive/sajag/")
+from google.colab import files
+files.download(bundle + ".zip")
+"""
+
+
+def eye_yawn() -> dict:
+    return notebook(
+        [
+            md("""
+# Sajag · Eye-state and yawn models (MobileNetV2 → TF.js)
+
+Trains the two camera models from `docs/MODELS_AND_TRAINING.md` §2 on a free Colab GPU and
+exports them for the phone:
+
+| Model | Data | Input | Output |
+| :-- | :-- | :-- | :-- |
+| `eye_state` | MRL Eye (Kaggle mirror) | 64×64 eye crop | `p_closed` |
+| `yawn` | NTHU-DDD multi-class (Kaggle mirror) | 96×96 mouth crop | `p_yawn` |
+
+**Before you start:** Runtime → Change runtime type → **T4 GPU**. Then Runtime → Run all, and
+answer the Kaggle prompt. A full run takes roughly 1 to 1.5 hours; set `QUICK = True` below for
+a 10-minute rehearsal on a slice of the data.
+
+**What you get:** a zip with `models/eye_state/`, `models/yawn/`, `models/manifest.json`,
+`models/crop_spec.json` and the training reports. The `models/` folder goes into
+`app/public/models/`. The app keeps working with its rules if no model is present.
+
+**Data credits and terms.** NTHU-DDD was created by the Computer Vision Lab, National Tsing Hua
+University (Weng, Lai and Lai, *Driver Drowsiness Detection via a Hierarchical Temporal Deep
+Belief Network*, ACCV 2016 workshops) and is for non-commercial research use; please cite it.
+MRL Eye was created by the Media Research Lab, VŠB Technical University of Ostrava (Fusek, 2018).
+Datasets are downloaded into this temporary machine only and must never be committed.
+"""),
+            md("## 1 · Get the code"),
+            code(SETUP),
+            code(INSTALL),
+            md("## 2 · Download the datasets from Kaggle"),
+            code(KAGGLE),
+            code("""
+QUICK = False  # True: small slices for a fast rehearsal
+!kaggle datasets download -d akashshingha850/mrl-eye-dataset -p /content/data/mrl --unzip -q
+!kaggle datasets download -d samymesbah/nthu-dataset-ddd-multi-class -p /content/data/nthu --unzip -q
+!du -sh /content/data/*
+"""),
+            code(
+                TREE
+                + """
+print("MRL Eye:"); show_tree("/content/data/mrl")
+print("\\nNTHU-DDD:"); show_tree("/content/data/nthu")
+"""
+            ),
+            md("""
+## 3 · Eye-state model (MRL Eye)
+
+MRL file names carry the subject and the eye state, so labels and the **by-subject** split come
+from the names. The dry run prints the result first: check that both labels have thousands of
+images and that the group rule is `mrl_subject`.
+"""),
+            code("""
+!python -m eye_yawn.prepare --task eye --root /content/data/mrl --out out/eye_index.json --dry-run
+"""),
+            code("""
+!python -m eye_yawn.prepare --task eye --root /content/data/mrl --out out/eye_index.json
+if QUICK:
+    import json, random
+    idx = json.load(open("out/eye_index.json")); random.seed(0)
+    for k in ("train", "val", "test"):
+        idx[k] = random.sample(idx[k], min(len(idx[k]), 3000))
+    json.dump(idx, open("out/eye_index.json", "w"))
+"""),
+            code("""
+EPOCHS = "--epochs-head 1 --epochs-fine 1" if QUICK else "--epochs-head 5 --epochs-fine 10"
+!python -m eye_yawn.train --task eye --index out/eye_index.json --out out/eye_state {EPOCHS}
+"""),
+            md("""
+## 4 · Yawn model (NTHU-DDD)
+
+NTHU frames are whole faces. Each frame goes through the same MediaPipe Face Landmarker the phone
+uses, and the mouth crop is cached. The dry run shows which folder became **1 = yawning**: every
+folder whose name contains "yawn" (but not "no yawn"). All other classes are negatives. If a
+folder is labelled wrongly, add `--override FolderName=0` (or `=1`) to both commands.
+
+If **no folder is labelled 1**, this Kaggle copy has no yawning class: stop here, keep the
+eye model, and the app keeps using its mouth-opening rule for yawns.
+"""),
+            code("""
+!pip install -q mediapipe
+import mediapipe; print("mediapipe", mediapipe.__version__)
+# If pip asks you to restart the session: Runtime > Restart session, then run all cells again.
+"""),
+            code("""
+!python -m eye_yawn.prepare --task yawn --root /content/data/nthu --out out/yawn_index.json --unmatched-negative --dry-run
+"""),
+            code("""
+LIMIT = 1500 if QUICK else 12000   # faces per label to crop (about 10 ms each)
+!python -m eye_yawn.prepare --task yawn --root /content/data/nthu --out out/yawn_index.json \\
+    --unmatched-negative --crop-cache /content/data/crops/mouth \\
+    --landmarker /content/data/face_landmarker.task --limit-per-label {LIMIT}
+"""),
+            code("""
+!python -m eye_yawn.train --task yawn --index out/yawn_index.json --out out/yawn {EPOCHS}
+"""),
+            md("""
+## 5 · Export for the phone and verify
+
+Converts each model to TF.js with uint8 weights, runs the **converted** model in Node on held-out
+crops and compares it with the float model. If quantisation costs more than 1 accuracy point it
+re-exports as float16 automatically. Also checks size (≤ 5 MB) and writes golden fixtures.
+"""),
+            code("""
+!python -m export.package --kind eye  --run out/eye_state --dest out/models --dataset "MRL Eye (Kaggle akashshingha850)"
+!python -m export.package --kind yawn --run out/yawn      --dest out/models --dataset "NTHU-DDD multi-class (Kaggle samymesbah)"
+"""),
+            code("""
+import json
+for name in ("eye_state", "yawn"):
+    try:
+        r = json.load(open(f"out/{name}/report.json"))
+    except FileNotFoundError:
+        continue
+    m = json.load(open("out/models/manifest.json"))["models"].get(name, {})
+    t = r["test"]
+    print(f"{name:10s} test acc {t['accuracy']:.3f}  F1 {t['f1']:.3f}  AUC {t['auc']}  threshold {r['threshold']}"
+          f"  | groups train/val/test {r['split_groups']}  | export {m.get('export_checks', {}).get('quantization')}"
+          f" {m.get('export_checks', {}).get('size_bytes', 0) / 1e6:.2f} MB")
+print("Targets (goals, not promises): eye accuracy ≥ 0.95, yawn F1 ≥ 0.85 on held-out subjects.")
+"""),
+            md(
+                "## 6 · Download the results\nSend the zip to the team (or upload it to the project). It holds no dataset images."
+            ),
+            code(
+                SAVE.replace("{{name}}", "eye_yawn")
+                .replace("{{stamp}}", "{stamp}")
+                .replace("{{", "{")
+                .replace("}}", "}")
+            ),
+        ]
+    )
+
+
+def driving() -> dict:
+    return notebook(
+        [
+            md("""
+# Sajag · Driving-event 1D-CNN (phone IMU → TF.js)
+
+Trains the 5-class manoeuvre model from `docs/MODELS_AND_TRAINING.md` §3
+(`normal, harsh_brake, rapid_accel, sharp_turn, swerve`) on 2-second, 50 Hz windows in the car's
+frame, compares it with the app's rules on the same windows, and exports it for the phone.
+Runs fine on CPU in about 5 minutes; a GPU is not needed.
+
+**Data.** Ferreira et al. *driverBehaviorDataset* (public, GitHub) is downloaded automatically.
+The Mendeley *Driver Behavior Detection Using Smartphone* dataset (collected in India) is optional:
+download its zip from data.mendeley.com/datasets/9vr83n7z5j in your browser and upload it in
+step 3. Its column names could not be checked in advance, so step 3 prints the header and you
+confirm the mapping. Datasets stay in this temporary machine and are never committed.
+"""),
+            md("## 1 · Get the code"),
+            code(SETUP),
+            code(INSTALL),
+            md("## 2 · Ferreira trips"),
+            code("""
+!git clone --depth 1 https://github.com/jair-jr/driverBehaviorDataset.git /content/data/ferreira 2>/dev/null || echo "already downloaded"
+!ls /content/data/ferreira/data
+"""),
+            md("""
+## 3 · Optional: Mendeley (India) recordings
+
+Skip this section to train on Ferreira only. Otherwise upload the Mendeley zip, look at the
+printed header, and edit `PHONE_CONFIG` so the column names and label names match. Labels you do
+not list are ignored. The phone must have stayed fixed in the car during each recording.
+"""),
+            code("""
+USE_MENDELEY = False
+if USE_MENDELEY:
+    from google.colab import files
+    import zipfile, glob, pandas as pd
+    up = files.upload()
+    for name in up:
+        zipfile.ZipFile(name).extractall("/content/data/mendeley")
+    csvs = sorted(glob.glob("/content/data/mendeley/**/*.csv", recursive=True))
+    print(len(csvs), "CSV files, e.g.", csvs[:3])
+    df = pd.read_csv(csvs[0]); print(df.head()); print(df.columns.tolist())
+    for c in df.columns:
+        if df[c].dtype == object or df[c].nunique() < 12:
+            print(c, "→", df[c].unique()[:12])
+"""),
+            code("""
+PHONE_CONFIG = {
+    "time_col": "timestamp", "time_unit": "ms",
+    "acc_cols": ["accX", "accY", "accZ"], "acc_unit": "ms2", "acc_includes_gravity": True,
+    "gyro_cols": ["gyroX", "gyroY", "gyroZ"], "gyro_unit": "rad_s",
+    "label_col": "label",
+    "label_map": {"normal": "normal", "sudden_braking": "harsh_brake", "sudden_acceleration": "rapid_accel",
+                  "sharp_turn": "sharp_turn", "swerve": "swerve"},
+    "trip_col": None,
+}
+EXTRA = ""
+if USE_MENDELEY:
+    import json
+    json.dump(PHONE_CONFIG, open("out_phone_config.json", "w"))
+    EXTRA = "--phone-config out_phone_config.json --phone-csv " + " ".join(csvs)
+"""),
+            md("""
+## 4 · Train and evaluate
+
+Leave-one-trip-out: each trip is scored by a model that never saw it. The printout compares the
+model with the app's rules on the same windows. Target macro-F1 ≥ 0.80 (a goal, not a promise).
+"""),
+            code("""
+!python -m driving_events.train --ferreira /content/data/ferreira/data --out out/driving_events {EXTRA}
+"""),
+            code("""
+import json
+r = json.load(open("out/driving_events/report.json"))
+print("pooled macro-F1  model:", r["model_oof"]["macro_f1"], " rules:", r["rules_oof"]["macro_f1"])
+print("per class (model):", r["model_oof"]["per_class_f1"])
+print("per class (rules):", r["rules_oof"]["per_class_f1"])
+print("confusion (rows = truth, cols = predicted):", r["model_oof"]["labels"])
+for row in r["model_oof"]["confusion_matrix"]:
+    print("  ", row)
+"""),
+            md("## 5 · Export for the phone and verify"),
+            code("""
+!python -m export.package --kind drive --run out/driving_events --dest out/models --dataset "Ferreira driverBehaviorDataset"
+"""),
+            md("## 6 · Download the results"),
+            code(
+                SAVE.replace("{{name}}", "driving")
+                .replace("{{stamp}}", "{stamp}")
+                .replace("{{", "{")
+                .replace("}}", "}")
+            ),
+        ]
+    )
+
+
+def main() -> None:
+    for name, nb in (("01_eye_yawn_colab.ipynb", eye_yawn()), ("02_driving_events_colab.ipynb", driving())):
+        (HERE / name).write_text(json.dumps(nb, indent=1, ensure_ascii=False) + "\n")
+        print("wrote", HERE / name)
+
+
+if __name__ == "__main__":
+    main()

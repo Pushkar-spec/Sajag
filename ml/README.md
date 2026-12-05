@@ -1,12 +1,110 @@
 # Sajag ML (Workstream A)
 
-`reference/features.py` is the Python reference for EAR and MAR. It generates the shared
-fixtures the app's unit tests compare against (tolerance 1e-3):
+Models are an **upgrade**: the app's rules work with no model present, and every model has a
+rules fallback (`docs/SCORING_AND_ALERTS.md`). Training follows `docs/MODELS_AND_TRAINING.md`.
+
+| Model | Folder | Data | Status |
+| :-- | :-- | :-- | :-- |
+| Eye-state MobileNetV2 (`p_closed`) | `eye_yawn/` | MRL Eye (Kaggle) | Pipeline ready, train in Colab (notebook 01) |
+| Yawn MobileNetV2 (`p_yawn`) | `eye_yawn/` | NTHU-DDD multi-class (Kaggle) | Pipeline ready, train in Colab (notebook 01) |
+| Driving events 1D-CNN (5 classes) | `driving_events/` | Ferreira et al. (+ optional Mendeley) | **Trained**, exported to `artifacts/models/driving_events/` |
+
+Datasets are never committed (`ml/data/`, `ml/out/` and `kaggle.json` are git-ignored).
+
+## Run the training in Google Colab (step by step)
+
+You need a Google account and, for notebook 01, a Kaggle account.
+
+1. **Kaggle token (once).** kaggle.com → your picture → Settings → API → *Create New Token*.
+   This downloads `kaggle.json`. Keep it private; never commit or share it.
+2. **Open the notebook in Colab.** Go to colab.research.google.com → *File → Open notebook →
+   GitHub*, paste `https://github.com/Pushkar-spec/Sajag`, pick the branch, and open
+   `ml/notebooks/01_eye_yawn_colab.ipynb` (camera models) or
+   `ml/notebooks/02_driving_events_colab.ipynb` (motion model).
+   Until the ML pull request is merged, choose branch `claude/project-thread-q4u6yh` and set
+   `BRANCH` to the same value in the first code cell.
+3. **GPU (notebook 01 only).** *Runtime → Change runtime type → T4 GPU → Save.*
+4. **Token, the safe way.** Click the key icon in Colab's left bar and add two secrets,
+   `KAGGLE_USERNAME` and `KAGGLE_KEY` (the two values inside `kaggle.json`), and allow the
+   notebook to use them. If you skip this, the notebook asks you to upload `kaggle.json`; it is
+   written only to the temporary Colab machine and the uploaded copy is deleted.
+5. **Rehearse, then run.** Set `QUICK = True` in the download cell for a ~10-minute dry run, then
+   set it back to `False` and use *Runtime → Run all*. A full run of notebook 01 takes about
+   1 to 1.5 hours on a T4; notebook 02 takes about 5 minutes on CPU.
+6. **Check the dry-run printouts.** Before training, the notebook prints every dataset folder and
+   the label it was given. For the yawn model, exactly the yawning folder(s) must show `1`. Fix
+   a wrong one with `--override FolderName=0` (or `=1`) on both `prepare` lines.
+7. **Results.** The last cell downloads `sajag_<model>_<date>.zip` (and copies it to Google Drive
+   if `SAVE_TO_DRIVE = True`). It contains `models/` (TF.js files, `manifest.json`,
+   `crop_spec.json`, `golden.json` per model) and the training reports. It contains no images.
+   Share the zip in the project; the `models/` folder goes into `app/public/models/`.
+
+If Colab disconnects, rerun from the top: downloads and crops are redone, which is why
+`SAVE_TO_DRIVE` exists. If `pip install mediapipe` asks for a restart, restart the session and
+run all cells again.
+
+## Run locally (Linux/macOS, Python 3.11+)
 
 ```bash
-python ml/reference/features.py --write-fixtures
+cd ml
+pip install -r requirements-train.txt && pip install --no-deps tensorflowjs==4.22.0 "tf_keras~=2.X.0"
+npm install --prefix export            # Node runtime check of the exported models
+
+# Driving events (public data, no account needed)
+git clone --depth 1 https://github.com/jair-jr/driverBehaviorDataset.git data/ferreira
+python -m driving_events.train --ferreira data/ferreira/data --out out/driving_events
+python -m export.package --kind drive --run out/driving_events --dest out/models
+
+# Eye / yawn (after downloading the Kaggle datasets into data/mrl and data/nthu)
+python -m eye_yawn.prepare --task eye --root data/mrl --out out/eye_index.json
+python -m eye_yawn.train --task eye --index out/eye_index.json --out out/eye_state
+python -m eye_yawn.prepare --task yawn --root data/nthu --out out/yawn_index.json \
+    --unmatched-negative --crop-cache data/crops/mouth --landmarker data/face_landmarker.task
+python -m eye_yawn.train --task yawn --index out/yawn_index.json --out out/yawn
+python -m export.package --kind eye  --run out/eye_state --dest out/models
+python -m export.package --kind yawn --run out/yawn      --dest out/models
 ```
 
-Model training (MobileNetV2 eye/yawn, 1D-CNN driving events) follows
-`../docs/MODELS_AND_TRAINING.md`. Datasets go in `ml/data/` (git-ignored) and are not
-available yet; the app ships with the rules-based path, which needs no model.
+## What is where
+
+| Path | What |
+| :-- | :-- |
+| `reference/features.py` | EAR/MAR reference; writes the face fixtures the app tests against |
+| `driving_events/preprocess.py` | **Motion contract** for the phone: channels, units, 50 Hz, 2 s windows, vehicle frame, 5 Hz low-pass. Fixtures in `driving_events/fixtures/` |
+| `driving_events/ferreira.py` | Ferreira loader: earth-frame data → vehicle frame (heading from gyro + straight-line anchors, sign from physics) |
+| `driving_events/generic_csv.py` | Phone-frame CSV adapter (Mendeley, team recordings), driven by a JSON column map |
+| `driving_events/train.py` | Leave-one-trip-out training/evaluation vs the app's rules, final model |
+| `eye_yawn/datasets.py` | Layout-agnostic Kaggle indexing, subject/sequence-grouped splits |
+| `eye_yawn/crops.py` | **Crop contract**: MediaPipe landmarks → 64×64 eye / 96×96 mouth, greyscale ×3 |
+| `eye_yawn/prepare.py`, `train.py` | Index + crop cache; two-stage MobileNetV2 (α 0.35) training |
+| `export/package.py` | TF.js export, Node check of the converted model, float16 fallback, size check, golden fixtures, manifest |
+| `export/to_tflite.py` | Phase 2: TFLite / full-int8 export |
+| `notebooks/` | Colab notebooks (generated by `build_notebooks.py`; edit that, then rerun it) |
+| `artifacts/models/` | Exported models ready to copy into `app/public/models/` |
+| `reports/` | Training reports, `<model>_<date>.json` (metrics, confusion matrices, split, seed) |
+
+## Using a model in the app (for the app workstream)
+
+```ts
+const model = await tf.loadGraphModel('/models/driving_events/model.json');
+const probs = model.predict(tf.tensor(window, [1, 100, 6])) as tf.Tensor; // classes in manifest.json
+```
+
+- Driving: feed the output of the `preprocess.py` contract (port it, test against
+  `driving_events/fixtures/preprocess_golden.json`). `DeviceMotionEvent.rotationRate` is
+  `(alpha, beta, gamma)` = rates about the phone's `(z, x, y)`: reorder to `(x, y, z)` first.
+- Eye / yawn: crop with `crop_spec.json`, feed 0–255 greyscale replicated to 3 channels; compare
+  with `threshold` in `manifest.json`.
+- Each model folder has `golden.json` (10 inputs → expected outputs, tolerance 1e-3) for vitest.
+- Keep the rules as the fallback when a model fails to load or the face confidence is low.
+
+## Credits
+
+- **NTHU-DDD**: Computer Vision Lab, National Tsing Hua University. C.-H. Weng, Y.-H. Lai,
+  S.-H. Lai, *Driver Drowsiness Detection via a Hierarchical Temporal Deep Belief Network*,
+  ACCV 2016 Workshops. Non-commercial research use. Kaggle mirror: `samymesbah/nthu-dataset-ddd-multi-class`.
+- **MRL Eye Dataset**: Media Research Lab, VŠB Technical University of Ostrava (R. Fusek, 2018).
+  Kaggle mirror: `akashshingha850/mrl-eye-dataset`.
+- **driverBehaviorDataset**: J. Ferreira Júnior et al., *Driver behavior profiling: An
+  investigation with different smartphone sensors and machine learning*, PLOS ONE 12(4), 2017.
+- **MediaPipe Face Landmarker** and **MobileNetV2** (ImageNet weights): Google, Apache 2.0.

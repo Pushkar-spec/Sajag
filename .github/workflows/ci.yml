@@ -71,4 +71,7 @@ jobs:
       - name: Evaluation scripts
         run: cd scripts && ruff check . && ruff format --check . && pytest -q
       - name: Fixtures are up to date
-        run: python ml/reference/features.py --write-fixtures && git diff --exit-code app/src/pipeline/face/__fixtures__
+        run: |
+          python ml/reference/features.py --write-fixtures
+          (cd ml && python -m driving_events.preprocess --write-fixtures)
+          git diff --exit-code app/src/pipeline/face/__fixtures__ ml/driving_events/fixtures

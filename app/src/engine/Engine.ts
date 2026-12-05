@@ -1,0 +1,353 @@
+/**
+ * The Sajag engine: wires the pure detectors (face, motion, speed), the fusion scores and the
+ * alert ladder on one session timeline. Live and replay runs use the same Engine; only the
+ * source of samples differs.
+ *
+ * It must never touch the camera, DOM, audio or network directly: frames are converted to
+ * FaceFeatures by the FaceTracker, speed limits come from an injected lookup, events go to an
+ * injected sink, and alert actions go to an injected handler (the Alert Manager).
+ */
+import * as T from '../config/thresholds';
+import { haversineM, roundCoord, uuid } from '../lib/math';
+import {
+  createFaceState,
+  countsInWindow,
+  distractionMs,
+  perclos,
+  perclosCoverageMs,
+  stepFace,
+  type FaceState,
+} from '../pipeline/face/episodes';
+import {
+  createAxisState,
+  learnForward,
+  linearAcc,
+  toVehicleFrame,
+  type AxisState,
+} from '../pipeline/motion/axis';
+import {
+  createMotionState,
+  flushMotion,
+  pointsFor,
+  stepMotion,
+  type MotionState,
+} from '../pipeline/motion/events';
+import { createSpeedingState, stepSpeeding, type SpeedingState } from '../pipeline/speed/speeding';
+import { AlertLadder, type LadderAction, type OverrideKind } from '../alerts/ladder';
+import { Agreement, DrivingScore, fatigueScore, isNight, riskScore } from '../fusion/scores';
+import { buildSummary } from '../fusion/tripSummary';
+import type {
+  AlertLevel,
+  CalibrationProfile,
+  DetectorEvent,
+  EventType,
+  FaceFeatures,
+  GeoSample,
+  MotionSample,
+  RiskEvent,
+  RiskState,
+  TripSummary,
+} from '../types';
+
+export interface EngineDeps {
+  profile: CalibrationProfile;
+  tripId?: string;
+  replay?: boolean;
+  /** Maps a session time to wall-clock time (night factor, ISO timestamps). */
+  wallClock: (t: number) => Date;
+  /** Returns the current road limit in km/h for a position, or null if unknown yet. */
+  speedLimit?: (lat: number, lon: number) => { limitKmh: number; advisory: boolean } | null;
+  onEvent?: (e: RiskEvent) => void;
+  onAction?: (a: LadderAction, state: RiskState) => void;
+  onForwardLearned?: (forwardPhone: [number, number, number]) => void;
+  newId?: () => string;
+}
+
+export interface EngineSnapshot extends RiskState {
+  speedKmh: number | null;
+  limitKmh: number | null;
+  limitAdvisory: boolean;
+  perclos: number;
+  agree: boolean;
+  countdownEndsAt: number | null;
+  sosSent: boolean;
+  face: FaceFeatures | null;
+  vehicle: { fwdG: number; latG: number; upG: number };
+  forwardLearned: boolean;
+  distanceKm: number;
+}
+
+const ALERT_TYPES = new Set<EventType>(['alert_raised', 'alert_cleared', 'im_ok', 'rest_suggested', 'sos']);
+const REASON_WINDOW_MS = 30_000;
+
+export class Engine {
+  readonly tripId: string;
+  private face: FaceState = createFaceState();
+  private axis: AxisState;
+  private motion: MotionState = createMotionState();
+  private speeding: SpeedingState = createSpeedingState();
+  private driving = new DrivingScore();
+  private agreement = new Agreement();
+  readonly ladder = new AlertLadder();
+  private events = new Map<string, RiskEvent>();
+  private recent: { t: number; type: EventType }[] = [];
+  private newId: () => string;
+
+  private t = 0;
+  private startT: number | null = null;
+  private lastTick = -Infinity;
+  private lastFace: FaceFeatures | null = null;
+  private speedKmh: number | null = null;
+  private prevSpeedKmh: number | null = null;
+  private lastStoppedT: number | null = null;
+  private lat: number | null = null;
+  private lon: number | null = null;
+  private limit: { limitKmh: number; advisory: boolean } | null = null;
+  private distanceM = 0;
+  private drivingMs = 0;
+  private lastGeoT: number | null = null;
+  private riskSum = 0;
+  private riskSamples = 0;
+  private maxRisk = 0;
+  private lastMicrosleepT: number | null = null;
+  private pendingNewMicrosleep = false;
+  private state: RiskState;
+  mode: 'full' | 'basic' = 'basic';
+
+  constructor(private readonly deps: EngineDeps) {
+    this.tripId = deps.tripId ?? uuid();
+    this.newId = deps.newId ?? uuid;
+    this.axis = createAxisState(deps.profile.gravityPhone, deps.profile.forwardPhone);
+    this.state = { t: 0, fatigue: 0, driving: 0, risk: 0, level: 0, reasons: [], mode: this.mode };
+  }
+
+  // ------------------------------------------------------------------ inputs
+
+  handleFace(f: FaceFeatures) {
+    this.advance(f.t);
+    this.lastFace = f;
+    const evs = stepFace(this.face, f, {
+      speedKmh: this.speedKmh,
+      profile: this.deps.profile,
+      newId: this.newId,
+    });
+    for (const e of evs) {
+      if (e.type === 'microsleep' && !this.events.has(e.id)) {
+        this.lastMicrosleepT = f.t;
+        if ((this.speedKmh ?? 0) > T.OVERRIDE_MICROSLEEP_MIN_KMH) this.pendingNewMicrosleep = true;
+      }
+      this.record(e);
+    }
+    this.tick(true);
+  }
+
+  handleMotion(s: MotionSample) {
+    this.advance(s.t);
+    const a = linearAcc(s, this.axis.up);
+    if (this.isPullingAway() && learnForward(this.axis, a)) {
+      this.deps.onForwardLearned?.(this.axis.forward);
+    }
+    const v = toVehicleFrame(a, this.axis);
+    for (const e of stepMotion(this.motion, s.t, v, this.newId)) {
+      this.driving.add(e.t + e.durationMs, pointsFor(e.type, e.severity * T.SEVERITY_MAX_SCALE));
+      this.record(e);
+    }
+    this.tick(false);
+  }
+
+  handleGeo(g: GeoSample) {
+    this.advance(g.t);
+    if (g.accuracyM > T.GPS_MAX_ACCURACY_M) {
+      this.tick(false);
+      return;
+    }
+    const hasPos = Number.isFinite(g.lat) && Number.isFinite(g.lon);
+    if (hasPos) {
+      if (this.lat != null && this.lon != null)
+        this.distanceM += haversineM(this.lat, this.lon, g.lat, g.lon);
+      this.lat = g.lat;
+      this.lon = g.lon;
+    }
+    this.prevSpeedKmh = this.speedKmh;
+    this.speedKmh = g.speedKmh;
+    if (g.speedKmh != null && g.speedKmh < 3) this.lastStoppedT = g.t;
+    if (this.lastGeoT != null && (g.speedKmh ?? 0) > T.PARKED_SPEED_KMH)
+      this.drivingMs += g.t - this.lastGeoT;
+    this.lastGeoT = g.t;
+    if (hasPos) this.limit = this.deps.speedLimit?.(g.lat, g.lon) ?? this.limit;
+    const sp = stepSpeeding(this.speeding, g.t, g.speedKmh, this.limit?.limitKmh ?? null, this.newId);
+    this.driving.add(g.t, sp.points);
+    for (const e of sp.events) this.record(e);
+    this.tick(true);
+  }
+
+  /** Driver pressed I'M OK. */
+  imOk(t = this.t) {
+    this.advance(t);
+    const actions = this.ladder.imOk(t);
+    this.applyActions(actions);
+    this.state = this.computeState(t);
+  }
+
+  // ------------------------------------------------------------------ fusion
+
+  private advance(t: number) {
+    if (this.startT == null) this.startT = t;
+    this.t = Math.max(this.t, t);
+  }
+
+  private isPullingAway(): boolean {
+    return (
+      this.speedKmh != null &&
+      this.prevSpeedKmh != null &&
+      this.speedKmh > this.prevSpeedKmh &&
+      this.speedKmh < 25 &&
+      this.lastStoppedT != null &&
+      this.t - this.lastStoppedT < 8000
+    );
+  }
+
+  private override(): OverrideKind | null {
+    const sp = this.speedKmh ?? 0;
+    if (this.face.closure?.emitted && sp > T.OVERRIDE_MICROSLEEP_MIN_KMH) return 'microsleep';
+    if (distractionMs(this.face, this.t) >= T.OVERRIDE_LOOK_AWAY_MS && sp > T.OVERRIDE_LOOK_AWAY_MIN_KMH) {
+      return 'look_away';
+    }
+    return null;
+  }
+
+  private computeState(t: number): RiskState {
+    const c = countsInWindow(this.face, t);
+    const F = fatigueScore({
+      perclos: perclos(this.face),
+      longBlinks5min: c.longBlinks,
+      yawns5min: c.yawns,
+      nods5min: c.nods,
+      distractionMs: distractionMs(this.face, t),
+      lastMicrosleepT: this.lastMicrosleepT,
+      t,
+    });
+    const D = this.driving.value(t);
+    const R = riskScore(F, D, {
+      night: isNight(this.deps.wallClock(t).getHours()),
+      drivingMs: this.drivingMs,
+    });
+    this.recent = this.recent.filter((r) => t - r.t <= REASON_WINDOW_MS);
+    const reasons = [...new Set(this.recent.map((r) => r.type))];
+    return { t, fatigue: F, driving: D, risk: R, level: this.ladder.level, reasons, mode: this.mode };
+  }
+
+  private tick(force: boolean) {
+    const t = this.t;
+    if (!force && t - this.lastTick < T.FUSION_TICK_MS) return;
+    this.lastTick = t;
+    const st = this.computeState(t);
+    const agree = this.agreement.update(t, st.fatigue, st.driving);
+    const actions = this.ladder.tick({
+      t,
+      R: st.risk,
+      F: st.fatigue,
+      agree,
+      override: this.override(),
+      newMicrosleep: this.pendingNewMicrosleep,
+      perclos: perclosCoverageMs(this.face) >= T.PERCLOS_MIN_COVERAGE_MS ? perclos(this.face) : 0,
+      drivingMs: this.drivingMs,
+      speedKmh: this.speedKmh,
+      replay: !!this.deps.replay,
+    });
+    this.pendingNewMicrosleep = false;
+    this.riskSum += st.risk;
+    this.riskSamples += 1;
+    this.maxRisk = Math.max(this.maxRisk, st.risk);
+    this.state = { ...st, level: this.ladder.level };
+    this.applyActions(actions);
+    this.lastAgree = agree;
+  }
+  private lastAgree = false;
+
+  private applyActions(actions: LadderAction[]) {
+    for (const a of actions) {
+      const now = this.state;
+      const level = this.ladder.level;
+      const base = { t: this.t, durationMs: 0, peakValue: null, final: true };
+      if (a.kind === 'raise')
+        this.record(
+          { ...base, id: this.newId(), type: 'alert_raised', severity: a.level / 4, peakValue: a.level },
+          a.level,
+        );
+      if (a.kind === 'clear')
+        this.record(
+          { ...base, id: this.newId(), type: 'alert_cleared', severity: 0, peakValue: a.from },
+          level,
+        );
+      if (a.kind === 'im_ok') this.record({ ...base, id: this.newId(), type: 'im_ok', severity: 0 }, a.from);
+      if (a.kind === 'rest')
+        this.record({ ...base, id: this.newId(), type: 'rest_suggested', severity: 0.5 }, level);
+      if (a.kind === 'sos') this.record({ ...base, id: this.newId(), type: 'sos', severity: 1 }, 4);
+      this.deps.onAction?.(a, { ...now, level });
+    }
+  }
+
+  private record(e: DetectorEvent, level: AlertLevel = this.ladder.level) {
+    const prev = this.events.get(e.id);
+    const ev: RiskEvent = {
+      id: e.id,
+      tripId: this.tripId,
+      type: e.type,
+      startedAt: this.deps.wallClock(e.t).toISOString(),
+      durationMs: e.durationMs,
+      severity: Math.round(e.severity * 1000) / 1000,
+      peakValue: e.peakValue,
+      riskScore: Math.round(prev?.riskScore ?? this.state.risk),
+      alertLevel: prev?.alertLevel ?? level,
+      speedKmh: this.speedKmh != null ? Math.round(this.speedKmh) : null,
+      lat: this.lat != null ? roundCoord(this.lat) : null,
+      lon: this.lon != null ? roundCoord(this.lon) : null,
+    };
+    this.events.set(e.id, ev);
+    if (!ALERT_TYPES.has(e.type) && !prev) this.recent.push({ t: this.t, type: e.type });
+    this.deps.onEvent?.(ev);
+  }
+
+  // ------------------------------------------------------------------ outputs
+
+  snapshot(): EngineSnapshot {
+    return {
+      ...this.state,
+      speedKmh: this.speedKmh,
+      limitKmh: this.limit?.limitKmh ?? null,
+      limitAdvisory: this.limit?.advisory ?? true,
+      perclos: perclos(this.face),
+      agree: this.lastAgree,
+      countdownEndsAt: this.ladder.countdownEndsAt,
+      sosSent: this.ladder.sosSent,
+      face: this.lastFace,
+      vehicle: this.motion.last,
+      forwardLearned: this.axis.forwardLearned,
+      distanceKm: this.distanceM / 1000,
+    };
+  }
+
+  allEvents(): RiskEvent[] {
+    return [...this.events.values()];
+  }
+
+  /** Ends the trip: flushes held-back events and returns the summary. */
+  finish(): TripSummary {
+    for (const e of flushMotion(this.motion)) this.record(e);
+    const startT = this.startT ?? this.t;
+    return buildSummary(
+      {
+        tripId: this.tripId,
+        startedAt: this.deps.wallClock(startT),
+        endedAt: this.deps.wallClock(this.t),
+        distanceKm: this.distanceM / 1000,
+        drivingMs: this.drivingMs,
+        riskSum: this.riskSum,
+        riskSamples: this.riskSamples,
+        maxRisk: this.maxRisk,
+      },
+      this.allEvents(),
+    );
+  }
+}

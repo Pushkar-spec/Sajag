@@ -1,0 +1,123 @@
+# Sajag: Models, Datasets & Training
+
+Sajag uses **small, proven, open-source models** so there is no research risk inside a 10-day build. Every model has a rules-based fallback that ships first (see `SCORING_AND_ALERTS.md`). Models make the rules more robust; they never replace the safety logic.
+
+| # | Model | Role | Input | Output | Runs on |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 1 | MediaPipe Face Landmarker | Face geometry (pretrained, not trained by us) | Camera frame | 478 landmarks + 4×4 transform matrix | Phone (WASM/WebGL) |
+| 2 | MobileNetV2 eye-state | Robust open/closed eyes | 64×64 eye crop | `p_closed` | Phone (TF.js) |
+| 3 | MobileNetV2 yawn | Robust yawn detection | 96×96 mouth crop | `p_yawn` | Phone (TF.js) |
+| 4 | 1D-CNN driving events | Confirms and labels manoeuvres | 6 × 100 IMU window (2 s @ 50 Hz) | 5-class softmax | Phone (TF.js) |
+
+Models 2 and 3 can share one MobileNetV2 backbone with two heads if time allows (one file, one load).
+
+---
+
+## 1. Datasets
+
+| Dataset | Used for | What it contains | Access notes |
+| :--- | :--- | :--- | :--- |
+| **MRL Eye** | Eye-state model | ~85k cropped eye images (mostly infrared), labelled open/closed, with subject IDs, glasses and reflection tags | Public download. Infrared-heavy, which suits Phase 2 IR cameras; add colour augmentation for phone RGB. |
+| **NTHU-DDD** | Yawn model + drowsiness validation | Videos of subjects in simulated driving, with per-frame labels for drowsiness, eye state, yawning and head nodding, day and night, with and without glasses | Released on request for research use. **Request access on day 1**; if it does not arrive, use the fallback below. |
+| **Mendeley "Driver Behavior Detection Using Smartphone"** (`data.mendeley.com/datasets/9vr83n7z5j`) | 1D-CNN driving events | Smartphone accelerometer / gyroscope recordings of driving behaviour, collected in India | Public. Check sampling rate and label set on download and map to our 5 classes. |
+| **Ferreira et al. driverBehaviorDataset** (`github.com/jair-jr/driverBehaviorDataset`) | 1D-CNN driving events | Smartphone sensor trips with labelled aggressive events (braking, acceleration, left/right turns, lane changes) and non-aggressive segments | Public. Small number of trips: split by trip. |
+
+**Fallback if NTHU-DDD access is late:** train the yawn head on mouth crops from a public yawning dataset (for example YawDD) plus team-recorded clips, and validate drowsiness only on team replay sessions. Record which path was used in `ml/reports/`.
+
+**Team-recorded data** (with written consent from every person filmed): short clips for calibration testing, Indian lighting conditions and phone mounts. Stored in `ml/data/team/` (git-ignored), never uploaded anywhere.
+
+---
+
+## 2. Eye-State & Yawn Model (`ml/eye_yawn/`)
+
+### Pre-processing
+1. Run the same MediaPipe Face Landmarker used on the phone over each video frame / face image. **Using the same landmarker in training and inference keeps the crops identical.**
+2. Eye crop: bounding box of the eye contour landmarks, expanded 20%, square, resized to 64×64, greyscale replicated to 3 channels.
+3. Mouth crop: outer lip landmarks, expanded 25%, resized to 96×96.
+4. MRL Eye images are already eye crops: resize only.
+
+### Architecture
+```text
+Input (64×64×3 or 96×96×3)
+→ MobileNetV2 (ImageNet weights, alpha = 0.35, include_top = False)
+→ GlobalAveragePooling2D → Dropout(0.2) → Dense(1, sigmoid)
+```
+- `alpha = 0.35` keeps each model around 1–2 MB after quantisation.
+- Stage 1: freeze backbone, train head 5 epochs (Adam 1e-3). Stage 2: unfreeze last 30 layers, train 10 epochs (Adam 1e-5), early stopping on validation AUC.
+
+### Augmentation (to match phone conditions)
+Brightness ±40%, contrast ±30%, Gaussian noise, motion blur, ±15° rotation, random horizontal flip, simulated glasses glare patches, JPEG quality 40–90. Low-light augmentation is important: the deck names night driving as the danger zone.
+
+### Splits & targets
+- Split **by subject** (MRL Eye subject ID, NTHU-DDD subject). 70 / 15 / 15.
+- Target on the held-out test subjects: eye-state accuracy ≥ 95%, yawn F1 ≥ 0.85. These are goals, not results. Report the real numbers.
+
+---
+
+## 3. Driving-Event 1D-CNN (`ml/driving_events/`)
+
+### Pre-processing (must match `app/src/pipeline/motion/` exactly)
+1. Resample to 50 Hz.
+2. **Axis fix:** rotate phone-frame accelerometer and gyroscope into vehicle frame (forward, lateral, up) using the gravity vector from the first still seconds and the forward direction from the first acceleration. The same function is ported to TypeScript and tested against shared fixtures (`ml/driving_events/fixtures/*.json`).
+3. Convert acceleration to g. Low-pass at 5 Hz.
+4. Windows of 2 s (100 samples), 50% overlap. Channels: `a_fwd, a_lat, a_up, g_x, g_y, g_z` → shape `(100, 6)`.
+
+### Label mapping
+| Sajag class | Ferreira labels | Mendeley labels |
+| :--- | :--- | :--- |
+| `normal` | non-aggressive | normal / safe |
+| `harsh_brake` | aggressive braking | sudden / harsh braking |
+| `rapid_accel` | aggressive acceleration | sudden acceleration |
+| `sharp_turn` | aggressive left / right turn | sharp turn |
+| `swerve` | aggressive left / right lane change | swerve / lane change |
+
+Confirm the Mendeley label names on download and update this table in the same PR.
+
+### Architecture
+```text
+Input (100, 6)
+→ Conv1D(32, k=5, relu) → BatchNorm → MaxPool(2)
+→ Conv1D(64, k=5, relu) → BatchNorm → MaxPool(2)
+→ Conv1D(64, k=3, relu) → GlobalAveragePooling1D
+→ Dropout(0.3) → Dense(5, softmax)
+```
+About 30k parameters, well under 1 MB. Class weights for imbalance (most windows are `normal`).
+
+### Splits & targets
+- **Leave-one-trip-out** cross-validation on Ferreira; trip-level 80 / 20 on Mendeley. Report macro-F1 per class.
+- Target macro-F1 ≥ 0.80 on held-out trips. Compare against rules alone on the same windows (see `DEMO_AND_EVALUATION.md`).
+
+---
+
+## 4. Export & On-Device Packaging (`ml/export/`)
+
+```bash
+# Browser (Phase 1)
+tensorflowjs_converter --input_format=keras \
+  --quantize_uint8 '*' \
+  ml/eye_yawn/out/eye_state.keras app/public/models/eye_state/
+
+# Native / in-car (Phase 2): full-integer TFLite with a representative dataset
+python ml/export/to_tflite.py --model ml/eye_yawn/out/eye_state.keras --int8
+```
+
+Export checklist (scripted in `ml/export/verify.py`):
+- [ ] Quantised model accuracy within **1 point** of the float model on the test set. If not, use `float16` instead.
+- [ ] Each model folder ≤ 5 MB.
+- [ ] A golden-input test: 10 fixed inputs and expected outputs saved to `app/src/pipeline/__fixtures__/`, checked by `vitest` in the browser runtime.
+- [ ] `app/public/models/manifest.json` updated with model name, version, input shape, threshold and dataset version.
+
+---
+
+## 5. Model Card (fill in after training)
+
+| Field | Eye-state | Yawn | Driving 1D-CNN |
+| :--- | :--- | :--- | :--- |
+| Training data | | | |
+| Test split | | | |
+| Headline metric | | | |
+| Size (quantised) | | | |
+| Latency on test phone | | | |
+| Known weaknesses | e.g. sunglasses, very low light | e.g. talking, singing | e.g. potholes, speed breakers |
+
+Known limitation to state honestly in the pitch: an RGB phone camera is weak in very low light. When the face pipeline reports low confidence at night, Sajag shows a "camera limited" badge and leans more on motion signals; Phase 2 adds an IR camera.

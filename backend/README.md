@@ -7,6 +7,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 uvicorn app.main:app --reload --port 8000     # docs at http://localhost:8000/docs
 python -m app.cli create-viewer --kind fleet --name "Demo Fleet"
+python -m app.seed                             # synthetic demo fleet for the dashboard
 pytest -q && ruff check app tests
 ```
 

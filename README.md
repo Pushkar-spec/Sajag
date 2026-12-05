@@ -74,7 +74,11 @@ npm install                     # also downloads the MediaPipe face model (posti
 npm run dev                     # serves https://<LAN-IP>:5173 with a self-signed cert; open it on the phone
 npm test                        # detector, fusion, ladder and engine unit tests
 
-# 3. Dashboard: Phase 2 (see docs/ROADMAP_AND_TASKS.md)
+# 3. Dashboard (fleet / family)
+cd backend && python -m app.seed  # synthetic demo fleet; prints a viewer token
+cd dashboard
+npm install
+npm run dev                     # http://localhost:5174, sign in with the viewer token
 
 # 4. ML reference + fixtures (training scripts arrive with the datasets)
 python ml/reference/features.py --write-fixtures

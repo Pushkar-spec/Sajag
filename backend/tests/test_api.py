@@ -135,3 +135,17 @@ def test_right_to_erase(client, register, fleet):
     )
     assert client.delete("/api/v1/devices/me", headers=dev["headers"]).json() == {"status": "deleted"}
     assert client.get("/api/v1/drivers", headers=fleet["auth"]).json() == []
+
+
+def test_demo_seed_powers_the_dashboard(app, client):
+    from app.seed import seed
+
+    out = seed(app.state.db, days=10)
+    auth = {"Authorization": f"Bearer {out['token']}"}
+    drivers = client.get("/api/v1/drivers", headers=auth).json()
+    assert len(drivers) == 5
+    assert sum(d["open_sos"] for d in drivers) == 1
+    trend = client.get(f"/api/v1/drivers/{drivers[0]['device_id']}/trend?days=30", headers=auth).json()
+    assert trend and all(0 <= (p["safety_score"] or 0) <= 100 for p in trend)
+    cells = client.get("/api/v1/hotspots", params={"bbox": "77.4,12.8,77.8,13.1"}, headers=auth).json()
+    assert cells and all(c["distinct_drivers"] >= 3 for c in cells)

@@ -125,20 +125,23 @@ def build_crop_cache(
     """Run the landmarker over face images and write ``part`` crops ("mouth" or "eye") as PNGs.
 
     Returns new items pointing at the crops (faces that are not found are skipped and counted).
-    Eye crops write both eyes as separate samples with the same label and group.
+    Eye crops write both eyes as separate samples with the same label and group. Each new item
+    keeps the face's mouth aspect ratio (MAR, the app's yawn rule) for frame-level relabelling.
     """
     import cv2
+
+    from reference.features import mar
 
     from .datasets import Item
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     lmk = Landmarker(landmarker_path)
-    taken: dict[int, int] = {}
+    taken: dict[tuple[str, int], int] = {}  # cap per (source, label)
     out, missed = [], 0
     try:
         for n, it in enumerate(items):
-            if limit_per_label and taken.get(it.label, 0) >= limit_per_label:
+            if limit_per_label and taken.get((it.source, it.label), 0) >= limit_per_label:
                 continue
             bgr = cv2.imread(it.path, cv2.IMREAD_COLOR)
             if bgr is None:
@@ -150,12 +153,14 @@ def build_crop_cache(
                 missed += 1
                 continue
             crops = crops_from_landmarks(rgb, lm)
+            h, w = rgb.shape[:2]
+            face_mar = mar([(float(x) * w, float(y) * h) for x, y in lm])  # pixels: aspect-correct
             keys = ["mouth"] if part == "mouth" else ["eye_left", "eye_right"]
             for k in keys:
-                dst = out_dir / f"{n:07d}_{k}_{it.label}.png"
+                dst = out_dir / f"{it.source}_{n:07d}_{k}_{it.label}.png"
                 cv2.imwrite(str(dst), crops[k])
-                out.append(Item(str(dst), it.label, it.group))
-            taken[it.label] = taken.get(it.label, 0) + 1
+                out.append(Item(str(dst), it.label, it.group, it.source, round(face_mar, 4)))
+            taken[(it.source, it.label)] = taken.get((it.source, it.label), 0) + 1
             if (n + 1) % 2000 == 0:
                 print(f"  {n + 1}/{len(items)} faces, {missed} without a face")
     finally:

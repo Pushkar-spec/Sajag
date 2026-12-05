@@ -8,7 +8,8 @@ For each model:
 1. Convert to a TF.js graph model with uint8 weights.
 2. Run the *converted* model in Node (``run_tfjs.mjs``) on held-out inputs and compare with the
    float Keras model. If quantised accuracy (or macro-F1) moves by more than 1 point either way,
-   or fewer than 98 % of decisions agree, re-export as float16 and check again.
+   fewer than 98 % of decisions agree, or any output moves by more than 0.15, re-export as
+   float16 and check again.
 3. Check the model folder is ≤ 5 MB.
 4. Write ``golden.json`` (10 fixed inputs with expected outputs) for the app's vitest, and update
    ``manifest.json`` (name, version, input shape, threshold, classes, dataset, metrics).
@@ -127,7 +128,11 @@ def package(kind: str, run: Path, dest: Path, version: str, limit: int, dataset:
         print(json.dumps(checks))
         # A lucky gain is still a broken model: require a small *absolute* change and the same
         # decisions on (almost) every input.
-        checks["quantization_ok"] = abs(checks["drop_points"]) <= 1.0 and checks["decision_agreement"] >= 0.98
+        checks["quantization_ok"] = (
+            abs(checks["drop_points"]) <= 1.0
+            and checks["decision_agreement"] >= 0.98
+            and checks["max_abs_output_diff"] <= 0.15  # personal thresholds need faithful scores
+        )
         if checks["quantization_ok"]:
             break
         print(f"{quant} lost {checks['drop_points']} points; trying the next option")

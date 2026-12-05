@@ -16,6 +16,8 @@ export interface Settings {
   emergencyContact: string;
   simulatedSpeedKmh: number | null;
   showDebug: boolean;
+  /** Demo only: let a replay send a real SOS (shows the SOS on the dashboard during the pitch). */
+  allowReplaySos?: boolean;
   /** Sajag cloud (optional). Without it the app works fully offline and nothing is synced. */
   backendUrl?: string | null;
   deviceId?: string | null;

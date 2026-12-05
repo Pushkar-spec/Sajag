@@ -258,3 +258,20 @@ describe('trip safety score', () => {
     expect(safetyScore([ev('harsh_brake'), ev('microsleep')], 1)).toBe(93);
   });
 });
+
+describe('evaluation report', () => {
+  it('records single-signal shadow alarms next to the fusion ladder', () => {
+    const e = new Engine({ profile, wallClock: (t) => new Date(Date.UTC(2026, 11, 5, 6) + t) });
+    e.handleGeo({ kind: 'geo', t: 0, lat: 12.97, lon: 77.59, speedKmh: 50, accuracyM: 5, heading: 0 });
+    for (let t = 0; t <= 8000; t += 1000 / 15)
+      e.handleFace(face(t, t >= 1000 && t < 4000 ? { ear: 0.1 } : {}));
+    const r = e.evalReport();
+    expect(r.l2Entries.fusion.length).toBe(1);
+    expect(r.l2Entries.camera_only.length).toBe(1);
+    expect(r.l2Entries.motion_only.length).toBe(0);
+    expect(r.trace.length).toBeGreaterThanOrEqual(8);
+    const ms = r.events.find((x) => x.type === 'microsleep')!;
+    expect(ms.t).toBeGreaterThanOrEqual(990);
+    expect(ms.t).toBeLessThanOrEqual(1070);
+  });
+});

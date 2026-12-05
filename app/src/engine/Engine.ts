@@ -264,6 +264,65 @@ export class Engine {
     this.state = { ...st, level: this.ladder.level };
     this.applyActions(actions);
     this.lastAgree = agree;
+    this.recordEval(t, st);
+  }
+
+  // ------------------------------------------------------------------ evaluation (E3)
+
+  /** 1 Hz risk trace plus single-signal "shadow" alarms, for docs/DEMO_AND_EVALUATION.md E3. */
+  private evalState = {
+    trace: [] as { t: number; F: number; D: number; R: number; level: AlertLevel }[],
+    lastTraceT: -Infinity,
+    shadow: {
+      camera: { active: false, entries: [] as number[] },
+      motion: { active: false, entries: [] as number[] },
+      fusion: { active: false, entries: [] as number[] },
+    },
+  };
+
+  private recordEval(t: number, st: RiskState) {
+    const e = this.evalState;
+    if (t - e.lastTraceT >= 1000) {
+      e.lastTraceT = t;
+      const r1 = (x: number) => Math.round(x * 10) / 10;
+      e.trace.push({
+        t: Math.round(t),
+        F: r1(st.fatigue),
+        D: r1(st.driving),
+        R: r1(st.risk),
+        level: this.ladder.level,
+      });
+    }
+    const edge = (key: 'camera' | 'motion' | 'fusion', on: boolean) => {
+      const sh = e.shadow[key];
+      if (on && !sh.active) sh.entries.push(Math.round(t));
+      sh.active = on;
+    };
+    edge('camera', st.fatigue >= T.L2_RISK);
+    edge('motion', st.driving >= T.L2_RISK);
+    edge('fusion', this.ladder.level >= 2);
+  }
+
+  /** Everything evaluate_replay.py needs: events, a 1 Hz trace and L2 entry times per configuration. */
+  evalReport() {
+    const e = this.evalState;
+    return {
+      tripId: this.tripId,
+      startT: this.startT ?? 0,
+      endT: this.t,
+      events: this.allEvents().map((ev) => ({
+        type: ev.type,
+        t: Date.parse(ev.startedAt) - this.deps.wallClock(0).getTime(),
+        durationMs: ev.durationMs,
+        alertLevel: ev.alertLevel,
+      })),
+      trace: e.trace,
+      l2Entries: {
+        camera_only: e.shadow.camera.entries,
+        motion_only: e.shadow.motion.entries,
+        fusion: e.shadow.fusion.entries,
+      },
+    };
   }
   private lastAgree = false;
 

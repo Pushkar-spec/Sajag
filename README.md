@@ -84,6 +84,14 @@ npm run dev                     # http://localhost:5174, sign in with the viewer
 python ml/reference/features.py --write-fixtures
 ```
 
+### Deploy
+
+| Part | Where | How |
+| :-- | :-- | :-- |
+| Driver app | Vercel (static, HTTPS) | Project root `app/`; `app/vercel.json` sets the build. Set `VITE_API_URL` to the backend URL. |
+| Dashboard | Vercel (static) | Project root `dashboard/`; set `VITE_API_URL`. |
+| Backend | Vercel Python function (`backend/app/main.py`) | Project root `backend/`. Set `DATABASE_URL` to a Postgres URL (e.g. Supabase); without it the API uses a temporary SQLite file in `/tmp` that resets. Set `CORS_ORIGINS` to the app and dashboard URLs. Run `python -m app.seed` against the same `DATABASE_URL` for the demo fleet. |
+
 ### Try it without driving
 Open the app → **Replay** → pick a sample session from `replays/` (for example `S7 drowsy + swerving`). The full pipeline, alerts and SOS run exactly as they would in a car. See [`docs/DEMO_AND_EVALUATION.md`](docs/DEMO_AND_EVALUATION.md).
 

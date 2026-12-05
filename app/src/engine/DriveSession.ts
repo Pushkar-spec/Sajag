@@ -52,6 +52,8 @@ export class DriveSession {
   readonly alerts: AlertManager;
   readonly recorder = new SessionRecorder();
   private limits = new SpeedLimitService(idbLimitCache);
+  /** Evaluation report of the last finished trip (replay mode uses it for E2/E3). */
+  report: ReturnType<Engine['evalReport']> | null = null;
   private engine: Engine | null = null;
   private calib = createCalibrationBuffer();
   private unsub: (() => void) | null = null;
@@ -235,6 +237,7 @@ export class DriveSession {
     let summary: TripSummary | null = null;
     if (this.engine) {
       summary = this.engine.finish();
+      this.report = this.engine.evalReport();
       for (const e of this.engine.allEvents()) await putEvent(e).catch(() => undefined);
       if (!this.replay) await putTrip(summary).catch(() => undefined);
     }

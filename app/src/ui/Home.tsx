@@ -92,6 +92,20 @@ export function Home(props: {
               onChange={(e) => props.onSettings({ ...settings, showDebug: e.target.checked })}
             />
           </label>
+          <label className="flex items-center justify-between gap-3">
+            <span>
+              Demo: let replays send a real SOS
+              <span className="block text-xs text-slate-400">
+                Shows the SOS on the dashboard during the pitch.
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              className="h-5 w-5"
+              checked={!!settings.allowReplaySos}
+              onChange={(e) => props.onSettings({ ...settings, allowReplaySos: e.target.checked })}
+            />
+          </label>
           <div className="rounded-lg border border-slate-700 p-3">
             <div className="mb-2 font-semibold">Sajag cloud (family / fleet)</div>
             <CloudSettings settings={settings} onChange={props.onSettings} />

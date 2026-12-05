@@ -28,7 +28,7 @@ export function DriveScreen({
 }: {
   source: SignalSource;
   settings: Settings;
-  onEnd: (s: TripSummary | null) => void;
+  onEnd: (s: TripSummary | null, report?: unknown) => void;
 }) {
   const [view, setView] = useState<SessionView | null>(null);
   const [now, setNow] = useState(performance.now());
@@ -43,7 +43,8 @@ export function DriveScreen({
       language: settings.language,
       onView: setView,
       onSos: (state, tripId, pos) => {
-        if (source.kind === 'replay') return; // never alert real contacts from a replay
+        // Replays alert real contacts only when the demo switch is on (finale: SOS on the dashboard).
+        if (source.kind === 'replay' && !settings.allowReplaySos) return;
         setSosNotified('sending');
         void sendSos(settings, tripId, state, pos).then(setSosNotified);
       },
@@ -81,7 +82,7 @@ export function DriveScreen({
     if (!s) return;
     if (s.recorder.active) await toggleRecording();
     const summary = await s.end();
-    onEnd(summary);
+    onEnd(summary, source.kind === 'replay' ? s.report : undefined);
   };
 
   const toggleRecording = async () => {
@@ -184,7 +185,9 @@ export function DriveScreen({
           {view.sos && (
             <div className="w-full rounded-xl bg-black/40 p-3 text-center">
               <p className="font-bold">SOS triggered</p>
-              {source.kind === 'replay' && <p className="text-sm">Replay: no real alert was sent.</p>}
+              {source.kind === 'replay' && !settings.allowReplaySos && (
+                <p className="text-sm">Replay: no real alert was sent.</p>
+              )}
               {typeof sosNotified === 'number' && (
                 <p className="text-sm">Sent to {sosNotified} linked contact(s).</p>
               )}

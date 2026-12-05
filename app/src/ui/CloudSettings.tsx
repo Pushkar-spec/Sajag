@@ -10,7 +10,7 @@ export function CloudSettings({
   settings: Settings;
   onChange: (s: Settings) => void;
 }) {
-  const [url, setUrl] = useState(settings.backendUrl ?? '');
+  const [url, setUrl] = useState(settings.backendUrl ?? import.meta.env.VITE_API_URL ?? '');
   const [fleetCode, setFleetCode] = useState('');
   const [invite, setInvite] = useState('');
   const [kind, setKind] = useState<'family' | 'fleet'>('family');

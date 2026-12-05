@@ -68,5 +68,7 @@ jobs:
       - run: pip install -r ml/requirements.txt
       - run: cd ml && ruff check . && ruff format --check .
       - run: cd ml && pytest -q
+      - name: Evaluation scripts
+        run: cd scripts && ruff check . && ruff format --check . && pytest -q
       - name: Fixtures are up to date
         run: python ml/reference/features.py --write-fixtures && git diff --exit-code app/src/pipeline/face/__fixtures__

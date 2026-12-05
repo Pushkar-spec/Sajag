@@ -17,6 +17,17 @@ if (existsSync(wasmSrc)) {
   console.log('[fetch-models] copied MediaPipe WASM runtime');
 }
 
+// Synthetic sensor logs for replay mode (see scripts/make_sensor_log.py), served at /replays/samples.
+const samplesSrc = join(root, '../replays/samples');
+const samplesDst = join(root, 'public/replays/samples');
+if (existsSync(samplesSrc)) {
+  mkdirSync(samplesDst, { recursive: true });
+  const names = readdirSync(samplesSrc).filter((f) => f.endsWith('.jsonl'));
+  for (const f of names) copyFileSync(join(samplesSrc, f), join(samplesDst, f));
+  writeFileSync(join(samplesDst, 'index.json'), JSON.stringify(names));
+  console.log(`[fetch-models] copied ${names.length} sample sensor logs`);
+}
+
 if (!existsSync(modelPath)) {
   mkdirSync(dirname(modelPath), { recursive: true });
   try {

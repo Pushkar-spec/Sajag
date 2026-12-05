@@ -75,6 +75,8 @@ export interface EngineSnapshot extends RiskState {
   vehicle: { fwdG: number; latG: number; upG: number };
   forwardLearned: boolean;
   distanceKm: number;
+  /** Full-precision position: stays on the phone except inside an SOS. */
+  position: { lat: number | null; lon: number | null };
 }
 
 const ALERT_TYPES = new Set<EventType>(['alert_raised', 'alert_cleared', 'im_ok', 'rest_suggested', 'sos']);
@@ -325,6 +327,7 @@ export class Engine {
       vehicle: this.motion.last,
       forwardLearned: this.axis.forwardLearned,
       distanceKm: this.distanceM / 1000,
+      position: { lat: this.lat, lon: this.lon },
     };
   }
 

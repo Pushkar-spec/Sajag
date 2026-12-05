@@ -42,7 +42,8 @@ export interface DriveSessionOptions {
   source: SignalSource;
   language: Language;
   onView: (v: SessionView) => void;
-  onSos?: (state: RiskState, tripId: string) => void;
+  onSos?: (state: RiskState, tripId: string, pos: { lat: number | null; lon: number | null }) => void;
+  onTripEnd?: () => void;
 }
 
 export class DriveSession {
@@ -82,7 +83,7 @@ export class DriveSession {
       language: opts.language,
       onSos: (state) => {
         this.update({ sos: state });
-        if (this.engine) opts.onSos?.(state, this.engine.tripId);
+        if (this.engine) opts.onSos?.(state, this.engine.tripId, this.engine.snapshot().position);
       },
     });
   }
@@ -238,6 +239,7 @@ export class DriveSession {
       if (!this.replay) await putTrip(summary).catch(() => undefined);
     }
     this.update({ phase: 'ended', summary });
+    this.opts.onTripEnd?.();
     return summary;
   }
 }

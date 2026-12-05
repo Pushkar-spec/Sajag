@@ -5,6 +5,7 @@ import { requestMotionPermission, LiveSource } from '../sources/LiveSource';
 import { listTrips, type Settings } from '../sync/db';
 import type { SignalSource } from '../sources/SampleBus';
 import type { TripSummary } from '../types';
+import { CloudSettings } from './CloudSettings';
 
 export function Home(props: {
   settings: Settings;
@@ -91,6 +92,10 @@ export function Home(props: {
               onChange={(e) => props.onSettings({ ...settings, showDebug: e.target.checked })}
             />
           </label>
+          <div className="rounded-lg border border-slate-700 p-3">
+            <div className="mb-2 font-semibold">Sajag cloud (family / fleet)</div>
+            <CloudSettings settings={settings} onChange={props.onSettings} />
+          </div>
           <button className="rounded bg-slate-700 p-2" onClick={props.onEditConsent}>
             Language, contact and consent
           </button>

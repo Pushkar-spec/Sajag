@@ -1,11 +1,13 @@
 /**
- * On-device storage in IndexedDB (docs/SPECIFICATION.md §6): profile, trips, events,
- * OSM speed-limit cache. Recordings are downloaded by the user and never stored for sync.
- * The `sent` flag on events is used by the offline sync queue (Phase 2).
+ * On-device storage in IndexedDB (docs/SPECIFICATION.md §6): settings and calibration profile,
+ * trips, events, the SOS outbox and the OSM speed-limit cache. Recordings are downloaded by
+ * the user and never stored here. `sent` / `synced` flags drive the offline sync queue.
  */
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { CalibrationProfile, Language, RiskEvent, TripSummary } from '../types';
 import type { LimitCache, SpeedLimit } from '../pipeline/speed/speedLimit';
+import type { SosPayload } from './api';
+import type { SyncStore } from './SyncWorker';
 
 export interface Settings {
   consentAt: string;
@@ -14,26 +16,37 @@ export interface Settings {
   emergencyContact: string;
   simulatedSpeedKmh: number | null;
   showDebug: boolean;
+  /** Sajag cloud (optional). Without it the app works fully offline and nothing is synced. */
+  backendUrl?: string | null;
+  deviceId?: string | null;
+  deviceKey?: string | null;
 }
+
+type StoredEvent = RiskEvent & { sent: 0 | 1; updatedAt: number };
+type StoredTrip = TripSummary & { synced?: 0 | 1 };
 
 interface SajagDB extends DBSchema {
   profile: { key: string; value: unknown };
-  trips: { key: string; value: TripSummary };
-  events: { key: string; value: RiskEvent & { sent: 0 | 1 }; indexes: { byTrip: string; bySent: number } };
+  trips: { key: string; value: StoredTrip };
+  events: { key: string; value: StoredEvent; indexes: { byTrip: string; bySent: number } };
   osm_cache: { key: string; value: SpeedLimit };
+  outbox: { key: string; value: SosPayload };
 }
 
 let dbp: Promise<IDBPDatabase<SajagDB>> | null = null;
 
 export function db() {
-  dbp ??= openDB<SajagDB>('sajag', 1, {
-    upgrade(d) {
-      d.createObjectStore('profile');
-      d.createObjectStore('trips', { keyPath: 'tripId' });
-      const ev = d.createObjectStore('events', { keyPath: 'id' });
-      ev.createIndex('byTrip', 'tripId');
-      ev.createIndex('bySent', 'sent');
-      d.createObjectStore('osm_cache');
+  dbp ??= openDB<SajagDB>('sajag', 2, {
+    upgrade(d, oldVersion) {
+      if (oldVersion < 1) {
+        d.createObjectStore('profile');
+        d.createObjectStore('trips', { keyPath: 'tripId' });
+        const ev = d.createObjectStore('events', { keyPath: 'id' });
+        ev.createIndex('byTrip', 'tripId');
+        ev.createIndex('bySent', 'sent');
+        d.createObjectStore('osm_cache');
+      }
+      if (oldVersion < 2) d.createObjectStore('outbox', { keyPath: 'id' });
     },
   });
   return dbp;
@@ -52,19 +65,30 @@ export async function saveCalibration(p: CalibrationProfile) {
   await (await db()).put('profile', p, 'me');
 }
 
+/** Upserts an event; any change makes it unsent again so the final version is what syncs. */
 export async function putEvent(e: RiskEvent) {
   const d = await db();
-  await d.put('events', { ...e, sent: 0 });
+  const prev = await d.get('events', e.id);
+  const same =
+    prev &&
+    prev.durationMs === e.durationMs &&
+    prev.severity === e.severity &&
+    prev.peakValue === e.peakValue;
+  if (same) return;
+  await d.put('events', { ...e, sent: 0, updatedAt: Date.now() });
 }
 export async function tripEvents(tripId: string): Promise<RiskEvent[]> {
   return (await db()).getAllFromIndex('events', 'byTrip', tripId);
 }
 export async function putTrip(t: TripSummary) {
-  await (await db()).put('trips', t);
+  await (await db()).put('trips', { ...t, synced: 0 });
 }
 export async function listTrips(): Promise<TripSummary[]> {
   const all = await (await db()).getAll('trips');
   return all.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+}
+export async function queueSos(p: SosPayload) {
+  await (await db()).put('outbox', p);
 }
 
 export const idbLimitCache: LimitCache = {
@@ -73,5 +97,33 @@ export const idbLimitCache: LimitCache = {
   },
   async put(key, v) {
     await (await db()).put('osm_cache', v, key);
+  },
+};
+
+export const idbSyncStore: SyncStore = {
+  async unsentEvents() {
+    return (await db()).getAllFromIndex('events', 'bySent', 0);
+  },
+  async markEventsSent(ids) {
+    const tx = (await db()).transaction('events', 'readwrite');
+    for (const id of ids) {
+      const e = await tx.store.get(id);
+      if (e) await tx.store.put({ ...e, sent: 1 });
+    }
+    await tx.done;
+  },
+  async unsyncedTrips() {
+    return (await (await db()).getAll('trips')).filter((t) => t.synced !== 1);
+  },
+  async markTripSynced(tripId) {
+    const d = await db();
+    const t = await d.get('trips', tripId);
+    if (t) await d.put('trips', { ...t, synced: 1 });
+  },
+  async pendingSos() {
+    return (await db()).getAll('outbox');
+  },
+  async removeSos(id) {
+    await (await db()).delete('outbox', id);
   },
 };

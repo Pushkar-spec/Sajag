@@ -1,6 +1,7 @@
 /** App shell: routes between onboarding, home, drive, replay and summary screens. */
 import { useEffect, useState } from 'react';
 import { loadSettings, saveSettings, type Settings } from '../sync/db';
+import { startSync } from '../sync/cloud';
 import type { TripSummary } from '../types';
 import type { SignalSource } from '../sources/SampleBus';
 import { Onboarding } from './Onboarding';
@@ -26,6 +27,7 @@ export default function App() {
       .then((s) => {
         if (s) {
           setSettings(s);
+          startSync(s);
           setRoute({ name: 'home' });
         } else setRoute({ name: 'onboarding' });
       })
@@ -35,6 +37,7 @@ export default function App() {
   const save = async (s: Settings) => {
     await saveSettings(s);
     setSettings(s);
+    startSync(s);
   };
 
   switch (route.name) {

@@ -11,6 +11,7 @@ import type { SignalSource } from '../sources/SampleBus';
 import type { ReplaySource } from '../sources/ReplaySource';
 import type { TripSummary } from '../types';
 import { Gauge } from './Gauge';
+import { sendSos, syncNow } from '../sync/cloud';
 
 const LEVEL_UI = [
   { label: 'Monitoring', bg: 'bg-slate-900', ring: '#22c55e' },
@@ -32,6 +33,7 @@ export function DriveScreen({
   const [view, setView] = useState<SessionView | null>(null);
   const [now, setNow] = useState(performance.now());
   const [rate, setRate] = useState(1);
+  const [sosNotified, setSosNotified] = useState<number | null | 'sending'>(null);
   const session = useRef<DriveSession | null>(null);
   const previewRef = useRef<HTMLDivElement>(null);
 
@@ -40,6 +42,12 @@ export function DriveScreen({
       source,
       language: settings.language,
       onView: setView,
+      onSos: (state, tripId, pos) => {
+        if (source.kind === 'replay') return; // never alert real contacts from a replay
+        setSosNotified('sending');
+        void sendSos(settings, tripId, state, pos).then(setSosNotified);
+      },
+      onTripEnd: () => syncNow(),
     });
     session.current = s;
     void s.start();
@@ -48,6 +56,7 @@ export function DriveScreen({
       clearInterval(tick);
       if (s.view.phase !== 'ended') void s.end();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [source, settings.language]);
 
   // Show the camera / replay video as a small preview (mirrored for the live selfie view).
@@ -175,6 +184,11 @@ export function DriveScreen({
           {view.sos && (
             <div className="w-full rounded-xl bg-black/40 p-3 text-center">
               <p className="font-bold">SOS triggered</p>
+              {source.kind === 'replay' && <p className="text-sm">Replay: no real alert was sent.</p>}
+              {typeof sosNotified === 'number' && (
+                <p className="text-sm">Sent to {sosNotified} linked contact(s).</p>
+              )}
+              {sosNotified === 'sending' && <p className="text-sm">Sending to your family / fleet…</p>}
               {smsHref ? (
                 <a
                   className="mt-2 inline-block rounded-lg bg-white px-4 py-2 font-semibold text-red-700"

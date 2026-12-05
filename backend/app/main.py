@@ -1,5 +1,7 @@
 """FastAPI app factory: routers, CORS and the health check."""
 
+import logging
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
@@ -15,7 +17,10 @@ def create_app(database_url: str | None = None) -> FastAPI:
     settings = get_settings()
     app = FastAPI(title="Sajag API", version=__version__)
     app.state.db = Database(database_url or settings.database_url)
-    app.state.db.create_all()  # Alembic migrations once the schema leaves prototyping
+    try:
+        app.state.db.create_all()  # Alembic migrations once the schema leaves prototyping
+    except Exception as exc:  # keep serving so /healthz can report the database as down
+        logging.getLogger("sajag").error("create_all failed: %s", type(exc).__name__)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,

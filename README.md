@@ -86,11 +86,13 @@ python ml/reference/features.py --write-fixtures
 
 ### Deploy
 
+Live demo (5 Dec 2026): driver app https://sajag-app.vercel.app · dashboard https://sajag-dashboard-three.vercel.app · API https://sajag-api.vercel.app/healthz. The demo fleet's viewer token is shared privately, never in the repo.
+
 | Part | Where | How |
 | :-- | :-- | :-- |
 | Driver app | Vercel (static, HTTPS) | Project root `app/`; `app/vercel.json` sets the build. Set `VITE_API_URL` to the backend URL. |
 | Dashboard | Vercel (static) | Project root `dashboard/`; set `VITE_API_URL`. |
-| Backend | Vercel Python function (`backend/app/main.py`) | Project root `backend/`. Set `DATABASE_URL` to a Postgres URL (e.g. Supabase); without it the API uses a temporary SQLite file in `/tmp` that resets. Set `CORS_ORIGINS` to the app and dashboard URLs. Run `python -m app.seed` against the same `DATABASE_URL` for the demo fleet. |
+| Backend | Vercel Python function (`backend/app/main.py`) | Project root `backend/`. Set `DATABASE_URL` to a Postgres URL (Supabase: use the session pooler URL, Vercel has no IPv6); without it the API uses a temporary SQLite file in `/tmp` that resets. Set `CORS_ORIGINS` or `CORS_ORIGIN_REGEX` for the app and dashboard URLs. The build step (`backend/vercel_build.py`) creates the tables and, with `SEED_DEMO=1`, `SEED_VIEWER_TOKEN` and `SEED_INVITE_CODE`, seeds the synthetic demo fleet once. Locally: `python -m app.seed`. |
 
 ### Try it without driving
 Open the app → **Replay** → pick a sample session from `replays/` (for example `S7 drowsy + swerving`). The full pipeline, alerts and SOS run exactly as they would in a car. See [`docs/DEMO_AND_EVALUATION.md`](docs/DEMO_AND_EVALUATION.md).

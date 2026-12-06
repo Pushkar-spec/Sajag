@@ -38,6 +38,8 @@ export interface CalibrationProfile {
   marClosed: number;
   neutralYawDeg: number;
   neutralPitchDeg: number;
+  /** Median head roll while calibrating (phone not perfectly upright). Missing = 0. */
+  neutralRollDeg?: number;
   gravityPhone: Vec3;
   forwardPhone: Vec3 | null;
   /**

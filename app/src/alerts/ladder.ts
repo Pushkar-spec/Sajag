@@ -8,7 +8,10 @@
  *
  * Interpretation notes (keep docs in sync):
  * - I'm OK starts a 2-minute cooldown at the level it cleared. A safety override is never
- *   suppressed by that cooldown ("L2 alarms are never suppressed by cooldowns").
+ *   suppressed by that cooldown ("L2 alarms are never suppressed by cooldowns"), and any new
+ *   drowsiness episode after the press (long blink, microsleep, yawn, nod) ends the cooldown:
+ *   it only mutes the risk the driver already acknowledged.
+ * - A new microsleep while already at L1 (e.g. parked, where L2 is capped) repeats the L1 cue.
  * - The forced rest suggestion after three I'm OK presses is a prompt only; it does not arm SOS.
  */
 import * as T from '../config/thresholds';
@@ -25,6 +28,10 @@ export interface LadderInput {
   override: OverrideKind | null;
   /** A new microsleep started this tick (for the "second microsleep within 10 min" rule). */
   newMicrosleep: boolean;
+  /** A new drowsiness episode (long blink, microsleep, yawn, nod) at any speed this tick. */
+  newFatigueEvent?: boolean;
+  /** A new microsleep at any speed this tick (repeats the L1 cue when L2 is not allowed). */
+  newMicrosleepAnySpeed?: boolean;
   perclos: number;
   drivingMs: number;
   speedKmh: number | null;
@@ -38,6 +45,7 @@ export type LadderAction =
   | { kind: 'countdown'; endsAt: number }
   | { kind: 'sos' }
   | { kind: 'rest' }
+  | { kind: 'remind'; level: AlertLevel }
   | { kind: 'im_ok'; from: AlertLevel };
 
 export class AlertLadder {
@@ -50,6 +58,7 @@ export class AlertLadder {
   private stoppedSince: number | null = null;
   private l1Entries: number[] = [];
   private l2Entries: number[] = [];
+  private alarmEntries: number[] = [];
   private microsleeps: number[] = [];
   private okTimes: number[] = [];
   private cooldownUntil: Record<number, number> = {};
@@ -83,6 +92,7 @@ export class AlertLadder {
     const out: LadderAction[] = [];
     const { t, R } = i;
     const parked = this.parked(i);
+    if (i.newFatigueEvent) this.cooldownUntil = {};
 
     // ---- L4: countdown → SOS ----
     if (i.newMicrosleep) {
@@ -136,6 +146,14 @@ export class AlertLadder {
       const reason = i.override ?? (c2Agree ? 'agree' : target === 3 ? 'rest' : 'risk');
       out.push({ kind: 'raise', level: target, from, reason });
       if (target === 3) out.push({ kind: 'rest' });
+      if (target >= 2 && from < 2) {
+        this.alarmEntries = this.alarmEntries.filter((x) => t - x <= T.L4_ALARMS_WINDOW_MS);
+        this.alarmEntries.push(t);
+        if (this.alarmEntries.length >= T.L4_ALARMS_COUNT && !parked) {
+          this.startCountdown(t, out);
+          return out;
+        }
+      }
     } else if (target < this.level) {
       // Hysteresis: clear only after R stays 10 below the level's trigger for 10 s.
       const trigger = this.level >= 2 ? (this.level === 2 ? T.L2_RISK : T.L1_RISK) : T.L1_RISK;
@@ -152,6 +170,9 @@ export class AlertLadder {
       }
     } else {
       this.belowSince = null;
+    }
+    if (i.newMicrosleepAnySpeed && this.level === 1 && !out.some((a) => a.kind === 'raise')) {
+      out.push({ kind: 'remind', level: 1 });
     }
 
     // ---- L2/L3 with no I'm OK for 30 s → SOS countdown ----

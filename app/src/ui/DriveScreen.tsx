@@ -126,10 +126,15 @@ export function DriveScreen({
   const countdown =
     snap?.countdownEndsAt != null ? Math.max(0, Math.ceil((snap.countdownEndsAt - snap.t) / 1000)) : null;
   const debug = settings.showDebug;
+  const sosPos = snap?.position;
+  const mapLink =
+    sosPos?.lat != null && sosPos.lon != null
+      ? ` Location: https://maps.google.com/?q=${sosPos.lat.toFixed(5)},${sosPos.lon.toFixed(5)}`
+      : '';
   const smsHref =
     view.sos && settings.emergencyContact
       ? `sms:${settings.emergencyContact}?body=${encodeURIComponent(
-          `SAJAG SOS: ${settings.driverName || 'The driver'} may be drowsy or in danger (risk ${Math.round(view.sos.risk)}). Please call them now.`,
+          `SAJAG SOS: ${settings.driverName || 'The driver'} may be drowsy or in danger (risk ${Math.round(view.sos.risk)}). Please call them now.${mapLink}`,
         )}`
       : null;
   void now;

@@ -80,6 +80,7 @@ export interface EngineSnapshot extends RiskState {
 }
 
 const ALERT_TYPES = new Set<EventType>(['alert_raised', 'alert_cleared', 'im_ok', 'rest_suggested', 'sos']);
+const FACE_FATIGUE = new Set<EventType>(['long_blink', 'microsleep', 'yawn', 'head_nod']);
 const REASON_WINDOW_MS = 30_000;
 
 export class Engine {
@@ -113,6 +114,8 @@ export class Engine {
   private maxRisk = 0;
   private lastMicrosleepT: number | null = null;
   private pendingNewMicrosleep = false;
+  private pendingFatigueEvent = false;
+  private pendingMicrosleepAnySpeed = false;
   private state: RiskState;
   mode: 'full' | 'basic' = 'basic';
 
@@ -134,8 +137,11 @@ export class Engine {
       newId: this.newId,
     });
     for (const e of evs) {
-      if (e.type === 'microsleep' && !this.events.has(e.id)) {
+      const isNew = !this.events.has(e.id);
+      if (isNew && FACE_FATIGUE.has(e.type)) this.pendingFatigueEvent = true;
+      if (e.type === 'microsleep' && isNew) {
         this.lastMicrosleepT = f.t;
+        this.pendingMicrosleepAnySpeed = true;
         if ((this.speedKmh ?? 0) > T.OVERRIDE_MICROSLEEP_MIN_KMH) this.pendingNewMicrosleep = true;
       }
       this.record(e);
@@ -252,12 +258,16 @@ export class Engine {
       agree,
       override: this.override(),
       newMicrosleep: this.pendingNewMicrosleep,
+      newFatigueEvent: this.pendingFatigueEvent,
+      newMicrosleepAnySpeed: this.pendingMicrosleepAnySpeed,
       perclos: perclosCoverageMs(this.face) >= T.PERCLOS_MIN_COVERAGE_MS ? perclos(this.face) : 0,
       drivingMs: this.drivingMs,
       speedKmh: this.speedKmh,
       replay: !!this.deps.replay,
     });
     this.pendingNewMicrosleep = false;
+    this.pendingFatigueEvent = false;
+    this.pendingMicrosleepAnySpeed = false;
     this.riskSum += st.risk;
     this.riskSamples += 1;
     this.maxRisk = Math.max(this.maxRisk, st.risk);

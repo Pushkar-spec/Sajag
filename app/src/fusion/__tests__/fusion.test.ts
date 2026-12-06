@@ -105,7 +105,7 @@ describe('alert ladder', () => {
     expect(l.level).toBe(2);
   });
 
-  it('no I’m OK for 30 s at L2 starts the L4 countdown, I’m OK cancels SOS', () => {
+  it('no I’m OK for 15 s at L2 starts the L4 countdown, I’m OK cancels SOS', () => {
     const l = new AlertLadder();
     const acts = runLadder(l, 0, 30_000, { R: 90, F: 60, agree: true });
     expect(acts.some((a) => a.kind === 'countdown')).toBe(true);
@@ -146,6 +146,36 @@ describe('alert ladder', () => {
     l.tick({ ...base, t: 5100, R: 90, override: 'look_away' });
     // Fires again despite the cooldown; as the second L2 within 15 min it escalates to L3.
     expect(l.level).toBe(3);
+  });
+
+  it('a new drowsiness episode after I’m OK ends the cooldown', () => {
+    const l = new AlertLadder();
+    runLadder(l, 0, 1000, { R: 90, F: 90, speedKmh: 0 });
+    expect(l.level).toBe(1);
+    l.imOk(1100);
+    runLadder(l, 1200, 5000, { R: 90, F: 90, speedKmh: 0 });
+    expect(l.level).toBe(0); // the acknowledged risk stays muted...
+    const acts = l.tick({ ...base, t: 5100, R: 90, F: 90, speedKmh: 0, newFatigueEvent: true });
+    expect(acts.some((a) => a.kind === 'raise' && a.level === 1)).toBe(true); // ...new evidence is not
+  });
+
+  it('a new microsleep at L1 (parked, no siren) repeats the L1 cue', () => {
+    const l = new AlertLadder();
+    runLadder(l, 0, 1000, { R: 90, F: 90, speedKmh: 0 });
+    const acts = l.tick({ ...base, t: 1100, R: 90, F: 90, speedKmh: 0, newMicrosleepAnySpeed: true });
+    expect(acts).toContainEqual({ kind: 'remind', level: 1 });
+    expect(l.level).toBe(1);
+  });
+
+  it('three alarms within 5 minutes start the SOS countdown', () => {
+    const l = new AlertLadder();
+    let acts: ReturnType<AlertLadder['tick']> = [];
+    for (let k = 0; k < 3; k++) {
+      const t0 = k * 60_000;
+      acts = runLadder(l, t0, t0 + 500, { R: 90, F: 90, override: 'microsleep' });
+      l.imOk(t0 + 600);
+    }
+    expect(acts.some((a) => a.kind === 'countdown')).toBe(true);
   });
 
   it('second microsleep within 10 min goes straight to the SOS countdown', () => {
@@ -228,6 +258,28 @@ describe('engine', () => {
       e.handleFace(face(t, t >= 32_000 && t < 35_000 ? { ear: 0.1 } : {}));
     }
     expect(e.snapshot().level).toBeLessThanOrEqual(1);
+  });
+
+  it('phone test: after I’M OK while parked, a new eye closure is announced again', () => {
+    const actions: string[] = [];
+    const e = new Engine({
+      profile,
+      wallClock: noon,
+      onAction: (a, st) => actions.push(`${st.t}:${a.kind}`),
+    });
+    const closedAt = (t: number) => (t >= 2000 && t < 5000) || (t >= 20_000 && t < 23_000);
+    for (let t = 0; t <= 30_000; t += 1000 / 15) {
+      if (t % 1000 < 60)
+        e.handleGeo({ kind: 'geo', t, lat: 12.97, lon: 77.59, speedKmh: 0, accuracyM: 5, heading: 0 });
+      e.handleFace(face(t, closedAt(t) ? { ear: 0.1 } : {}));
+      if (t >= 10_000 && t < 10_000 + 1000 / 15) e.imOk(t);
+    }
+    const after = actions.filter((a) => {
+      const [t, kind] = a.split(':');
+      return Number(t) > 20_000 && (kind === 'raise' || kind === 'remind');
+    });
+    expect(after.length).toBeGreaterThan(0);
+    expect(Number(after[0].split(':')[0])).toBeLessThanOrEqual(22_500);
   });
 
   it('builds a trip summary with a safety score', () => {

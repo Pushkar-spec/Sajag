@@ -73,6 +73,12 @@ export class AlertManager {
           if (a.level === 2) this.say('l2_alarm', true);
         }
         break;
+      case 'remind':
+        // A new microsleep while already at L1 (parked: no siren): beep, and repeat the voice
+        // unless it was said in the last 60 s.
+        this.beep();
+        this.say(l1PromptFor(state.reasons, state.fatigue, state.driving));
+        break;
       case 'rest':
         this.say('l3_rest', true);
         break;
@@ -87,6 +93,8 @@ export class AlertManager {
         break;
       case 'im_ok':
         this.stopAlarm();
+        // After I'M OK the next alert must be heard in full, not muted by the 60 s voice limit.
+        this.lastSpoken.clear();
         break;
     }
   }

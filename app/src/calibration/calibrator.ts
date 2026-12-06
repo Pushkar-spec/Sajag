@@ -119,6 +119,7 @@ export function finishCalibration(
       marClosed: median(faces.map((f) => f.mar)),
       neutralYawDeg: median(faces.map((f) => f.yawDeg)),
       neutralPitchDeg: median(faces.map((f) => f.pitchDeg)),
+      neutralRollDeg: median(faces.map((f) => f.rollDeg)),
       gravityPhone: gravity,
       forwardPhone: null,
       eyeModelThreshold,

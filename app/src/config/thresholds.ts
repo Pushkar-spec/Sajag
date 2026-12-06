@@ -6,6 +6,10 @@
  * Change log (record every tuning change with the reason):
  * - 2026-12-05: initial defaults from SCORING_AND_ALERTS.md.
  * - 2026-12-06: eye-state model (run 2) added as a second opinion on borderline eye closures.
+ * - 2026-12-06: phone test: a head falling sideways lost the face and ended the closure, so it
+ *   now continues as a closure (HEAD_DROP_*); the eye model only votes on a near-frontal head;
+ *   a closure survives brief open-eye flicker (CLOSURE_REOPEN_MS). Faster SOS: an alarm left
+ *   unanswered 15 s (was 30 s), or 3 alarms in 5 min, starts the countdown.
  */
 
 // ---------- Calibration (§1) ----------
@@ -40,6 +44,19 @@ export const LOOK_AWAY_HOLD_MS = 2000;
 export const FACE_LOST_HOLD_MS = 2000;
 export const DISTRACTION_MIN_SPEED_KMH = 10;
 export const EPISODE_COUNT_WINDOW_MS = 5 * 60_000;
+/**
+ * Head drop: if the face is lost within this time of a closed-eye frame or of a sideways head
+ * tilt (|roll − neutral| ≥ HEAD_DROP_ROLL_DEG), the eyes are treated as still closed while the
+ * face is missing (a driver nodding off sideways often leaves the camera's view).
+ */
+export const HEAD_DROP_ROLL_DEG = 25;
+/** Same for a forward head drop: pitch this far below neutral. */
+export const HEAD_DROP_PITCH_DEG = 25;
+export const HEAD_DROP_RECENT_MS = 700;
+/** ...and closed eyes only count if they had been closed this long (not a blink). */
+export const HEAD_DROP_MIN_CLOSED_MS = 300;
+/** Eyes must look open this long to end a closure, so landmark flicker cannot split a microsleep. */
+export const CLOSURE_REOPEN_MS = 300;
 
 // ---------- Eye-state model (§3, docs/MODELS_AND_TRAINING.md §2) ----------
 /** Operating point of the shipped model (ml/artifacts/models/manifest.json, 5 % false alarms on val). */
@@ -52,6 +69,10 @@ export const EYE_MODEL_MAX_THRESHOLD = 0.95;
 export const EYE_MODEL_MIN_CALIB_FRAMES = 20;
 /** EAR below this fraction of the closed threshold is a clear closure: the model cannot veto it. */
 export const EYE_MODEL_CLEAR_CLOSURE_RATIO = 0.75;
+/** The model only votes when the head is near-frontal (it was trained on upright eyes, ±15°). */
+export const EYE_MODEL_MAX_ROLL_DEG = 20;
+export const EYE_MODEL_MAX_YAW_DEG = 25;
+export const EYE_MODEL_MAX_PITCH_DEG = 20;
 /** Run the model at most this often (10 Hz); frames in between reuse the last value. */
 export const EYE_MODEL_INTERVAL_MS = 100;
 /** Average inference time above this switches the model off for the trip (slow phone). */
@@ -145,7 +166,11 @@ export const L3_TWO_L2_WINDOW_MS = 15 * 60_000;
 export const L3_THREE_L1_WINDOW_MS = 10 * 60_000;
 export const L3_LONG_DRIVE_MS = 2.5 * 3600_000;
 export const L3_LONG_DRIVE_F = 40;
-export const L4_NO_OK_MS = 30_000;
+/** An L2/L3 alarm with no I'M OK for this long starts the SOS countdown (was 30 s until 6 Dec). */
+export const L4_NO_OK_MS = 15_000;
+/** This many alarms (L2+) within the window also start the SOS countdown. */
+export const L4_ALARMS_COUNT = 3;
+export const L4_ALARMS_WINDOW_MS = 5 * 60_000;
 export const L4_COUNTDOWN_MS = 10_000;
 export const L4_SECOND_MICROSLEEP_WINDOW_MS = 10 * 60_000;
 export const IM_OK_COOLDOWN_MS = 2 * 60_000;

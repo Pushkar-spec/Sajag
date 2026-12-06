@@ -107,4 +107,57 @@ describe('face episodes', () => {
       expect(finals(evs, 'long_blink')).toHaveLength(0);
     });
   });
+
+  describe('head drop and flicker (phone test, 6 Dec)', () => {
+    const micro = (evs: DetectorEvent[]) => evs.filter((e) => e.type === 'microsleep');
+    it('a head falling sideways out of view counts as closed eyes', () => {
+      const { events } = run(6000, (t) => {
+        if (t < 1000) return {};
+        if (t < 1500) return { rollDeg: ((t - 1000) / 500) * 40 }; // tilting, eyes still open
+        return { faceFound: false }; // the camera loses the face
+      });
+      expect(micro(events).length).toBeGreaterThan(0);
+      expect(micro(events)[0].t).toBeGreaterThanOrEqual(1500);
+    });
+    it('closed eyes followed by a lost face keep the closure running', () => {
+      const { events } = run(5000, (t) => (t < 1000 ? {} : t < 1600 ? { ear: 0.1 } : { faceFound: false }));
+      expect(micro(events).length).toBeGreaterThan(0);
+      expect(micro(events)[0].t).toBeCloseTo(1000, -2);
+    });
+    it('a forward head drop with the face lost also counts', () => {
+      const { events } = run(5000, (t) =>
+        t < 1000 ? {} : t < 1300 ? { pitchDeg: -30 } : { faceFound: false },
+      );
+      expect(micro(events).length).toBeGreaterThan(0);
+    });
+    it('a blink, or an upright face, then a lost face is not a closure', () => {
+      const blink = run(5000, (t) =>
+        t < 1000 ? {} : t < 1130 ? { ear: 0.1 } : t < 1200 ? {} : { faceFound: false },
+      );
+      expect(micro(blink.events)).toHaveLength(0);
+      const turn = run(5000, (t) => (t < 1000 ? { yawDeg: t / 30 } : { faceFound: false }));
+      expect(micro(turn.events)).toHaveLength(0);
+    });
+    it('single open-eye frames inside a closure do not split the microsleep', () => {
+      const { events } = run(5000, (t) => {
+        const flicker = Math.floor(t / (1000 / 30)) % 12 === 0; // one open frame every 400 ms
+        return t >= 1000 && t < 4000 && !flicker ? { ear: 0.1 } : {};
+      });
+      expect(new Set(micro(events).map((e) => e.id)).size).toBe(1);
+      expect(finals(events, 'long_blink')).toHaveLength(0);
+    });
+    it('the eye model cannot veto when the head is pitched down', () => {
+      const ok = { ear: 0.18, pEyesClosed: 0.05 };
+      const p = { ...profile, eyeModelThreshold: 0.6 };
+      const step = (o: Partial<FaceFeatures>) => {
+        const s = createFaceState();
+        const evs: DetectorEvent[] = [];
+        for (let t = 0; t <= 3000; t += 1000 / 30)
+          evs.push(...stepFace(s, frame(t, o), { speedKmh: 50, profile: p, newId: () => `id-${++n}` }));
+        return micro(evs).length;
+      };
+      expect(step(ok)).toBe(0); // frontal: the model vetoes the borderline EAR
+      expect(step({ ...ok, pitchDeg: -30 })).toBeGreaterThan(0); // head down: the rule decides
+    });
+  });
 });

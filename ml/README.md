@@ -46,6 +46,31 @@ If Colab disconnects, rerun from the top: downloads and crops are redone, which 
 `SAVE_TO_DRIVE` exists. If `pip install mediapipe` asks for a restart, restart the session and
 run all cells again.
 
+## Run on Kaggle Notebooks instead (when Colab's GPU quota is used up)
+
+Kaggle gives a free GPU (about 30 hours a week) and mounts the datasets directly, so notebook 01
+needs **no token** there. The same `.ipynb` detects Kaggle and adapts.
+
+1. **Verify your phone once.** kaggle.com → your picture → Settings → Phone verification. Kaggle
+   only allows GPU and internet for verified accounts.
+2. **Create the notebook.** Create → New Notebook → *File → Import Notebook* → upload
+   `ml/notebooks/01_eye_yawn_colab.ipynb` (download it from GitHub first: open the file, then
+   the download button).
+3. **Attach the data.** In the right panel, *Add Input* → search and add
+   `akashshingha850/mrl-eye-dataset`, `samymesbah/nthu-dataset-ddd-multi-class` and
+   `dheerajperumandla/drowsiness-dataset`. A missing one is downloaded by the notebook instead.
+4. **Settings** (right panel, *Session options*): Accelerator → **GPU T4 x2**,
+   **Internet → On**.
+5. **Rehearse (optional).** Set `QUICK = True` in the download cell and *Run All* in the
+   interactive session (about 15 minutes). Check the dry-run printouts (step 6 of the Colab guide).
+   Then set `QUICK = False` and stop the session.
+6. **Run in the background.** *Save Version* → **Save & Run All (Commit)** → Save. The run keeps
+   going with the browser closed (Kaggle allows up to 12 hours; this takes about 1.5 to 2).
+7. **Results.** Open the notebook's page → the finished version → **Output** tab → download
+   `sajag_eye_yawn_<date>.zip`. Same contents as the Colab zip; share it in the project.
+
+Notebook 02 (driving) needs no GPU and no Kaggle data; it runs as is on either platform.
+
 ## Run locally (Linux/macOS, Python 3.11+)
 
 ```bash

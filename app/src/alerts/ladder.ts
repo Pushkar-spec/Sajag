@@ -9,9 +9,16 @@
  * Interpretation notes (keep docs in sync):
  * - I'm OK starts a 2-minute cooldown at the level it cleared. A safety override is never
  *   suppressed by that cooldown ("L2 alarms are never suppressed by cooldowns"), and any new
- *   driver episode after the press (long blink, microsleep, yawn, nod, look-away, face lost)
- *   ends the cooldown: it only mutes the risk the driver already acknowledged.
- * - A new microsleep while already at L1 (e.g. parked, where L2 is capped) repeats the L1 cue.
+ *   risk event after the press (face: long blink, microsleep, yawn, nod, look-away, face lost;
+ *   driving: harsh brake, rapid acceleration, sharp turn, swerve; speeding: a new episode, or
+ *   one still going a minute after the last cue) ends the cooldown: it only mutes the risk
+ *   the driver already acknowledged.
+ * - I'M OK mutes every level up to the one it cleared (pressing it on a siren does not bring
+ *   back a beep for the same risk a moment later).
+ * - A new risk event while already at L1 (e.g. parked, where L2 is capped) repeats the L1 cue.
+ * - Driving or speeding alone stays at L1 ("single-signal risk is capped at L1"): the sustained
+ *   R ≥ 75 and the three-L1 routes to L3 need fatigue (F) or agreement, so a speeding driver
+ *   gets repeated voice warnings, never a siren or an SOS.
  * - The forced rest suggestion after three I'm OK presses is a prompt only; it does not arm SOS.
  */
 import * as T from '../config/thresholds';
@@ -28,10 +35,10 @@ export interface LadderInput {
   override: OverrideKind | null;
   /** A new microsleep started this tick (for the "second microsleep within 10 min" rule). */
   newMicrosleep: boolean;
-  /** A new driver episode (long blink, microsleep, yawn, nod, look-away, face lost) this tick. */
-  newDriverEvent?: boolean;
-  /** A new microsleep at any speed this tick (repeats the L1 cue when L2 is not allowed). */
-  newMicrosleepAnySpeed?: boolean;
+  /** New risk evidence this tick (any new face, driving or speeding event): ends I'M OK cooldowns. */
+  newEvidence?: boolean;
+  /** Same evidence, used to repeat the L1 cue (beep; voice at most once a minute) while at L1. */
+  remind?: boolean;
   perclos: number;
   drivingMs: number;
   speedKmh: number | null;
@@ -65,6 +72,7 @@ export class AlertLadder {
   private okTimes: number[] = [];
   private cooldownUntil: Record<number, number> = {};
   private levelBeforeSos: AlertLevel = 0;
+  private lastL1CueT = -Infinity;
 
   private cooled(level: number, t: number) {
     return (this.cooldownUntil[level] ?? -Infinity) > t;
@@ -94,7 +102,7 @@ export class AlertLadder {
     const out: LadderAction[] = [];
     const { t, R } = i;
     const parked = this.parked(i);
-    if (i.newDriverEvent) this.cooldownUntil = {};
+    if (i.newEvidence) this.cooldownUntil = {};
 
     // ---- L4: countdown → SOS ----
     if (i.newMicrosleep) {
@@ -120,8 +128,9 @@ export class AlertLadder {
     const c1 = R >= T.L1_RISK;
     const c2Agree = R >= T.L2_RISK && i.agree;
     const c2 = (c2Agree && !this.cooled(2, t)) || i.override != null;
+    const driverState = i.agree || i.F >= T.L3_RISK_SUSTAINED;
     const c3 =
-      (this.r75Since != null && t - this.r75Since >= T.L3_RISK_SUSTAINED_MS) ||
+      (this.r75Since != null && t - this.r75Since >= T.L3_RISK_SUSTAINED_MS && driverState) ||
       i.perclos >= T.PERCLOS_SEVERE ||
       (i.drivingMs > T.L3_LONG_DRIVE_MS && i.F >= T.L3_LONG_DRIVE_F);
 
@@ -136,7 +145,8 @@ export class AlertLadder {
       if (target === 1 && from === 0) {
         this.l1Entries = this.l1Entries.filter((x) => t - x <= T.L3_THREE_L1_WINDOW_MS);
         this.l1Entries.push(t);
-        if (this.l1Entries.length >= 3 && !parked && !this.cooled(3, t)) target = 3;
+        const fatigueL1 = i.agree || i.F >= T.L1_RISK;
+        if (this.l1Entries.length >= 3 && fatigueL1 && !parked && !this.cooled(3, t)) target = 3;
       }
       if (target === 2 && from < 2) {
         this.l2Entries = this.l2Entries.filter((x) => t - x <= T.L3_TWO_L2_WINDOW_MS);
@@ -173,7 +183,14 @@ export class AlertLadder {
     } else {
       this.belowSince = null;
     }
-    if (i.newMicrosleepAnySpeed && this.level === 1 && !out.some((a) => a.kind === 'raise')) {
+    if (out.some((a) => a.kind === 'raise' && a.level === 1)) this.lastL1CueT = t;
+    if (
+      i.remind &&
+      this.level === 1 &&
+      !out.some((a) => a.kind === 'raise') &&
+      t - this.lastL1CueT >= T.L1_REMIND_MIN_GAP_MS
+    ) {
+      this.lastL1CueT = t;
       out.push({ kind: 'remind', level: 1 });
     }
 
@@ -192,7 +209,7 @@ export class AlertLadder {
     const out: LadderAction[] = [];
     const from = this.level;
     const cooledLevel = from === 4 ? this.levelBeforeSos : from;
-    if (cooledLevel > 0) this.cooldownUntil[cooledLevel] = t + T.IM_OK_COOLDOWN_MS;
+    for (let l = 1; l <= cooledLevel; l++) this.cooldownUntil[l] = t + T.IM_OK_COOLDOWN_MS;
     out.push({ kind: 'im_ok', from });
     if (from > 0) out.push({ kind: 'clear', level: 0, from });
     this.level = 0;

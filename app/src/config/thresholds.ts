@@ -13,6 +13,9 @@
  * - 2026-12-06: phone test: no warning when the face left the camera. Spoken "I can't see your
  *   face" after NO_FACE_WARN_* (2 s moving, 3 s parked); looking away or losing the face also
  *   ends an I'M OK cooldown, like a new drowsiness episode.
+ * - 2026-12-06: phone test: speeding and driving alerts also went quiet after I'M OK. Every new
+ *   risk event (face, driving or speeding) now ends the cooldown and repeats the L1 cue; ongoing
+ *   speeding counts again every SPEEDING_REMIND_MS.
  */
 
 // ---------- Calibration (§1) ----------
@@ -128,6 +131,8 @@ export const FORWARD_LEARN_SAMPLES = 40;
 export const SPEEDING_TOLERANCE = 1.1;
 export const SPEEDING_HOLD_MS = 5000;
 export const SPEEDING_REFRESH_MS = 5000;
+/** Ongoing speeding counts as new evidence again (ends an I'M OK cooldown, repeats the cue) this often. */
+export const SPEEDING_REMIND_MS = 60_000;
 export const GPS_MAX_ACCURACY_M = 20;
 export const OSM_LOOKUP_RADIUS_M = 30;
 export const OSM_MIN_QUERY_INTERVAL_MS = 15_000;
@@ -182,6 +187,8 @@ export const IM_OK_FORCE_REST_WINDOW_MS = 20 * 60_000;
 export const HYSTERESIS_DROP = 10;
 export const HYSTERESIS_HOLD_MS = 10_000;
 export const VOICE_REPEAT_COOLDOWN_MS = 60_000;
+/** A repeated L1 cue (beep) needs this gap after the last L1 cue, so one moment gives one cue. */
+export const L1_REMIND_MIN_GAP_MS = 5000;
 /** Spoken "I can't see your face" after this long with no face (moving = above DISTRACTION_MIN_SPEED_KMH). */
 export const NO_FACE_WARN_MOVING_MS = 2000;
 export const NO_FACE_WARN_PARKED_MS = 3000;

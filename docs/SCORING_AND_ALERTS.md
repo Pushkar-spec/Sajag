@@ -151,14 +151,16 @@ Examples: F = 60, D = 0 → R = 60. F = 60, D = 60 → R = 90 ("a sleepy driver 
 | **L0** Monitoring | R < 40 | Green status, no sound |
 | **L1** Soft alert | R ≥ 40 | Soft beep + short voice prompt. **Single-signal risk is capped at L1.** |
 | **L2** Alarm | (R ≥ 60 AND agree) OR a safety override | Loud alarm + vibration + full-screen red with large **I'M OK** button |
-| **L3** Rest stop | Two L2 within 15 min, OR R ≥ 75 for 30 s, OR PERCLOS ≥ 30%, OR three L1 within 10 min, OR > 2.5 h driving with F ≥ 40 | Voice: "Take a break, rest stop in N km" with the nearest cached fuel station / rest area / dhaba from OSM; else "Please stop at the next safe place" |
+| **L3** Rest stop | Two L2 within 15 min, OR R ≥ 75 for 30 s (with F ≥ 75 or agreement), OR PERCLOS ≥ 30%, OR three L1 within 10 min (with F ≥ 40 or agreement), OR > 2.5 h driving with F ≥ 40 | Voice: "Take a break, rest stop in N km" with the nearest cached fuel station / rest area / dhaba from OSM; else "Please stop at the next safe place" |
 | **L4** SOS | L2/L3 active and no I'm OK within 15 s, OR three alarms (L2+) within 5 min, OR a second microsleep within 10 min | 10 s on-screen + voice countdown ("Alerting your family in 10 seconds, press I'm OK to cancel"), then SOS to linked family / fleet via backend; offline fallback is a pre-filled SMS |
 
-**I'm OK button:** clears the current alarm, logs `im_ok`, and starts a 2-minute cooldown **at that level only** (a higher level can still fire). The cooldown only mutes the risk the driver already acknowledged: **any new driver episode** after the press (long blink, microsleep, yawn, nod, look-away, face lost) ends it, and the next voice prompt is spoken even within 60 s. Three I'm OK presses within 20 minutes force an L3 rest-stop suggestion.
+**I'm OK button:** clears the current alarm, logs `im_ok`, and starts a 2-minute cooldown **for that level and every level below it** (a higher level can still fire). The cooldown only mutes the risk the driver already acknowledged: **any new risk event** after the press ends it, and the next voice prompt is spoken even within 60 s. New evidence = a new face episode (long blink, microsleep, yawn, nod, look-away, face lost), a new driving event (harsh brake, rapid acceleration, sharp turn, swerve), a new speeding episode, or speeding still going 60 s after its last cue or the press. Three I'm OK presses within 20 minutes force an L3 rest-stop suggestion.
+
+**Driving and speeding alone stay at L1:** they give a beep and a voice ("Please drive smoothly", "You are over the speed limit"), repeated for each new event and once a minute while speeding continues, but never a siren or an SOS. They reach L2+ only together with fatigue (the agreement rule).
 
 **Hysteresis & cooldowns:** a level clears only after R stays 10 points below its trigger for 10 s. The same voice prompt does not repeat within 60 s at L1. L2 alarms are never suppressed by cooldowns.
 
-**Parked:** when speed < 5 km/h for > 30 s, camera-only alerts are capped at L1 (except in replay mode): resting in a parked car is what we want, so there is no siren. Each new microsleep at L1 still repeats the beep (and the voice, at most once a minute). To test the moving behaviour at a desk, use Settings → simulate speed.
+**Parked:** when speed < 5 km/h for > 30 s, camera-only alerts are capped at L1 (except in replay mode): resting in a parked car is what we want, so there is no siren. At L1, each new risk event repeats the beep (at most one cue per 5 s) and the voice (at most once a minute). To test the moving behaviour at a desk, use Settings → simulate speed.
 
 **No face in view:** separate from the scores and the ladder, so it works parked and right after I'M OK. When the camera sees no face for 2 s while moving (> 10 km/h) or 3 s otherwise, the phone gives two low beeps, says `face_missing` and shows a banner. It repeats every 15 s while the face stays missing (parked: at most 3 times, the driver may have left the car). The face must be back for 1 s before a new absence counts, so landmark flicker does not restart it. The spoken warning waits for any alert sentence in progress, and is skipped during the SOS countdown.
 
@@ -227,4 +229,6 @@ Shown at the end of each trip with the top three reasons and one tip, and synced
 - Microsleep at 50 km/h reaches L2 within 2.3 s of eye closure, with no driving events.
 - No I'm OK for 15 s at L2 starts the L4 countdown; pressing I'm OK during the countdown cancels SOS.
 - No face for 2 s while moving (3 s parked) gives one `face_missing` warning, repeated every 15 s; gaps under 2 s and one-frame flickers do not.
+- After I'M OK, a new harsh brake is announced again, and speeding that continues is announced again about a minute after the press.
+- Speeding or driving events alone never go past L1 (no siren, no SOS countdown).
 - A pothole fixture (`a_up` spike, short `a_fwd` dip) does not produce `harsh_brake` when the CNN is loaded.

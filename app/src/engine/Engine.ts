@@ -82,15 +82,6 @@ export interface EngineSnapshot extends RiskState {
 }
 
 const ALERT_TYPES = new Set<EventType>(['alert_raised', 'alert_cleared', 'im_ok', 'rest_suggested', 'sos']);
-/** New episodes of these end an I'M OK cooldown: the driver's state changed after the press. */
-const DRIVER_EVENTS = new Set<EventType>([
-  'long_blink',
-  'microsleep',
-  'yawn',
-  'head_nod',
-  'look_away',
-  'face_lost',
-]);
 const REASON_WINDOW_MS = 30_000;
 
 export class Engine {
@@ -124,8 +115,10 @@ export class Engine {
   private maxRisk = 0;
   private lastMicrosleepT: number | null = null;
   private pendingNewMicrosleep = false;
-  private pendingDriverEvent = false;
-  private pendingMicrosleepAnySpeed = false;
+  /** New risk evidence since the last tick: ends I'M OK cooldowns and repeats the L1 cue. */
+  private pendingEvidence = false;
+  /** Last time an ongoing speeding episode counted as new evidence (or I'M OK was pressed). */
+  private speedingCueT = -Infinity;
   /** "I can't see your face" warning state (spoken; separate from the scores). */
   private noFace = {
     since: null as number | null,
@@ -134,6 +127,7 @@ export class Engine {
     warnings: 0,
   };
   private pendingNoFaceMs: number | null = null;
+  private faceCueT = -Infinity;
   private state: RiskState;
   mode: 'full' | 'basic' = 'basic';
 
@@ -156,10 +150,8 @@ export class Engine {
     });
     for (const e of evs) {
       const isNew = !this.events.has(e.id);
-      if (isNew && DRIVER_EVENTS.has(e.type)) this.pendingDriverEvent = true;
       if (e.type === 'microsleep' && isNew) {
         this.lastMicrosleepT = f.t;
-        this.pendingMicrosleepAnySpeed = true;
         if ((this.speedKmh ?? 0) > T.OVERRIDE_MICROSLEEP_MIN_KMH) this.pendingNewMicrosleep = true;
       }
       this.record(e);
@@ -245,6 +237,7 @@ export class Engine {
   /** Driver pressed I'M OK. */
   imOk(t = this.t) {
     this.advance(t);
+    this.speedingCueT = t;
     const actions = this.ladder.imOk(t);
     this.applyActions(actions);
     this.state = this.computeState(t);
@@ -295,6 +288,15 @@ export class Engine {
     });
     this.recent = this.recent.filter((r) => t - r.t <= REASON_WINDOW_MS);
     const reasons = [...new Set(this.recent.map((r) => r.type))];
+    // An episode already raising F can be a tick ahead of its event: name it in the reasons
+    // so the voice says the right thing ("Eyes on the road", not "You seem tired").
+    const ongoing: [boolean, EventType][] = [
+      [this.face.lookAway != null && t - this.face.lookAway.start >= T.LOOK_AWAY_HOLD_MS, 'look_away'],
+      [this.face.faceLost != null && t - this.face.faceLost.start >= T.FACE_LOST_HOLD_MS, 'face_lost'],
+      [!!this.face.closure?.emitted, 'microsleep'],
+      [this.speeding.emitted, 'speeding'],
+    ];
+    for (const [on, type] of ongoing) if (on && !reasons.includes(type)) reasons.push(type);
     return { t, fatigue: F, driving: D, risk: R, level: this.ladder.level, reasons, mode: this.mode };
   }
 
@@ -311,18 +313,24 @@ export class Engine {
       agree,
       override: this.override(),
       newMicrosleep: this.pendingNewMicrosleep,
-      newDriverEvent: this.pendingDriverEvent,
-      newMicrosleepAnySpeed: this.pendingMicrosleepAnySpeed,
+      newEvidence: this.pendingEvidence,
+      remind: this.pendingEvidence,
       perclos: perclosCoverageMs(this.face) >= T.PERCLOS_MIN_COVERAGE_MS ? perclos(this.face) : 0,
       drivingMs: this.drivingMs,
       speedKmh: this.speedKmh,
       replay: !!this.deps.replay,
     });
     this.pendingNewMicrosleep = false;
-    this.pendingDriverEvent = false;
-    this.pendingMicrosleepAnySpeed = false;
+    this.pendingEvidence = false;
     // The no-face warning is spoken after the ladder's own cue, and not over the SOS countdown.
-    if (this.pendingNoFaceMs != null && this.ladder.level < 4)
+    // If an L1 cue just said "I can't see your face" (face lost while moving), skip it.
+    if (
+      st.reasons.includes('face_lost') &&
+      actions.some((a) => (a.kind === 'raise' && a.level === 1) || a.kind === 'remind')
+    )
+      this.faceCueT = t;
+    const cueSaidIt = t - this.faceCueT < T.L1_REMIND_MIN_GAP_MS;
+    if (this.pendingNoFaceMs != null && this.ladder.level < 4 && !cueSaidIt)
       actions.push({ kind: 'face_missing', ms: Math.round(this.pendingNoFaceMs) });
     this.pendingNoFaceMs = null;
     this.riskSum += st.risk;
@@ -418,6 +426,7 @@ export class Engine {
 
   private record(e: DetectorEvent, level: AlertLevel = this.ladder.level) {
     const prev = this.events.get(e.id);
+    if (!ALERT_TYPES.has(e.type)) this.noteEvidence(e, !prev);
     const ev: RiskEvent = {
       id: e.id,
       tripId: this.tripId,
@@ -435,6 +444,22 @@ export class Engine {
     this.events.set(e.id, ev);
     if (!ALERT_TYPES.has(e.type) && !prev) this.recent.push({ t: this.t, type: e.type });
     this.deps.onEvent?.(ev);
+  }
+
+  /**
+   * Any new face, driving or speeding event is new evidence: it ends an I'M OK cooldown and
+   * repeats the L1 cue. A speeding episode that is still going counts again once a minute
+   * (counted from its start, its last cue or the last I'M OK).
+   */
+  private noteEvidence(e: DetectorEvent, isNew: boolean) {
+    if (e.final && !isNew) return;
+    if (e.type === 'speeding') {
+      if (!isNew && this.t - this.speedingCueT < T.SPEEDING_REMIND_MS) return;
+      this.speedingCueT = this.t;
+    } else if (!isNew) {
+      return;
+    }
+    this.pendingEvidence = true;
   }
 
   // ------------------------------------------------------------------ outputs

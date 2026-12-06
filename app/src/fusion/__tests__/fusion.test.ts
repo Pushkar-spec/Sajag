@@ -1,6 +1,7 @@
 /** Required unit tests from docs/SCORING_AND_ALERTS.md §10 (fusion, ladder, engine). */
 import { describe, expect, it } from 'vitest';
 import { AlertLadder, type LadderInput } from '../../alerts/ladder';
+import { l1PromptFor } from '../../alerts/AlertManager';
 import { Engine } from '../../engine/Engine';
 import type { CalibrationProfile, FaceFeatures, RiskEvent } from '../../types';
 import { Agreement, DrivingScore, distractionScore, fatigueScore, riskScore } from '../scores';
@@ -137,12 +138,12 @@ describe('alert ladder', () => {
     expect(l.level).toBe(0);
   });
 
-  it('I’m OK starts a 2-minute cooldown at that level, but overrides still fire', () => {
+  it('I’m OK mutes the levels it cleared for 2 minutes, but overrides still fire', () => {
     const l = new AlertLadder();
     runLadder(l, 0, 1000, { R: 90, F: 60, agree: true });
     l.imOk(1000);
     runLadder(l, 1100, 5000, { R: 90, F: 60, agree: true });
-    expect(l.level).toBe(1);
+    expect(l.level).toBe(0); // no beep right after pressing I'M OK on the siren
     l.tick({ ...base, t: 5100, R: 90, override: 'look_away' });
     // Fires again despite the cooldown; as the second L2 within 15 min it escalates to L3.
     expect(l.level).toBe(3);
@@ -155,14 +156,18 @@ describe('alert ladder', () => {
     l.imOk(1100);
     runLadder(l, 1200, 5000, { R: 90, F: 90, speedKmh: 0 });
     expect(l.level).toBe(0); // the acknowledged risk stays muted...
-    const acts = l.tick({ ...base, t: 5100, R: 90, F: 90, speedKmh: 0, newDriverEvent: true });
+    const acts = l.tick({ ...base, t: 5100, R: 90, F: 90, speedKmh: 0, newEvidence: true });
     expect(acts.some((a) => a.kind === 'raise' && a.level === 1)).toBe(true); // ...new evidence is not
   });
 
   it('a new microsleep at L1 (parked, no siren) repeats the L1 cue', () => {
     const l = new AlertLadder();
     runLadder(l, 0, 1000, { R: 90, F: 90, speedKmh: 0 });
-    const acts = l.tick({ ...base, t: 1100, R: 90, F: 90, speedKmh: 0, newMicrosleepAnySpeed: true });
+    // Not right after the first cue (one moment, one cue)...
+    expect(l.tick({ ...base, t: 1100, R: 90, F: 90, speedKmh: 0, remind: true })).toEqual([]);
+    runLadder(l, 1200, 6000, { R: 90, F: 90, speedKmh: 0 });
+    // ...but a later new episode repeats it.
+    const acts = l.tick({ ...base, t: 6100, R: 90, F: 90, speedKmh: 0, remind: true });
     expect(acts).toContainEqual({ kind: 'remind', level: 1 });
     expect(l.level).toBe(1);
   });
@@ -192,10 +197,29 @@ describe('alert ladder', () => {
     let acts: ReturnType<AlertLadder['tick']> = [];
     for (let k = 0; k < 3; k++) {
       const t0 = k * 60_000;
-      acts = runLadder(l, t0, t0 + 1000, { R: 45 });
+      acts = runLadder(l, t0, t0 + 1000, { R: 45, F: 45 });
       runLadder(l, t0 + 1100, t0 + 12_000, { R: 10 });
     }
     expect(acts.some((a) => a.kind === 'rest')).toBe(true);
+  });
+
+  it('phone test: driving or speeding alone never goes past L1 (no siren, no SOS)', () => {
+    // Three driving-only L1s in 10 min stay L1.
+    const l = new AlertLadder();
+    const all = [];
+    for (let k = 0; k < 3; k++) {
+      const t0 = k * 60_000;
+      all.push(...runLadder(l, t0, t0 + 1000, { R: 45, F: 0 }));
+      runLadder(l, t0 + 1100, t0 + 12_000, { R: 10 });
+    }
+    expect(all.filter((a) => a.kind === 'raise').map((a) => (a as { level: number }).level)).toEqual([
+      1, 1, 1,
+    ]);
+    // Sustained speeding risk (R = 100 from D alone) for 2 minutes stays L1.
+    const l2 = new AlertLadder();
+    const acts = runLadder(l2, 0, 120_000, { R: 100, F: 0 });
+    expect(l2.level).toBe(1);
+    expect(acts.some((a) => a.kind === 'countdown' || a.kind === 'sos')).toBe(false);
   });
 
   it('parked caps camera-only alerts at L1', () => {
@@ -289,7 +313,13 @@ describe('engine', () => {
       profile,
       wallClock: noon,
       onAction: (a, st) => {
-        if (a.kind === 'face_missing') warns.push(st.t);
+        // Spoken either by the warning itself or by the L1 cue that names the lost face.
+        const cue = (a.kind === 'raise' && a.level === 1) || a.kind === 'remind';
+        if (
+          a.kind === 'face_missing' ||
+          (cue && l1PromptFor(st.reasons, st.fatigue, st.driving) === 'face_missing')
+        )
+          warns.push(st.t);
       },
     });
     for (let t = 0; t <= endT; t += 1000 / 15) {
@@ -338,8 +368,65 @@ describe('engine', () => {
     expect(l.level).toBe(1);
     l.imOk(1100);
     expect(runLadder(l, 1200, 3000, { R: 50, F: 50 }).some((a) => a.kind === 'raise')).toBe(false);
-    const acts = l.tick({ ...base, t: 3100, R: 50, F: 50, newDriverEvent: true });
+    const acts = l.tick({ ...base, t: 3100, R: 50, F: 50, newEvidence: true });
     expect(acts.some((a) => a.kind === 'raise' && a.level === 1)).toBe(true);
+  });
+
+  /** 15 fps faces, 1 Hz GPS and 60 Hz motion; returns "t:kind[:level]" for every action. */
+  function drive(o: {
+    speedKmh: number;
+    limitKmh?: number;
+    endT: number;
+    brakeAt?: number[];
+    imOkAt?: number[];
+  }) {
+    const acts: string[] = [];
+    const e = new Engine({
+      profile: { ...profile, gravityPhone: [0, 0, 9.80665], forwardPhone: [1, 0, 0] },
+      wallClock: noon,
+      speedLimit: () => (o.limitKmh ? { limitKmh: o.limitKmh, advisory: true } : null),
+      onAction: (a, st) =>
+        acts.push(
+          `${Math.round(st.t)}:${a.kind}${'level' in a ? `:${a.level}` : ''}:${l1PromptFor(st.reasons, st.fatigue, st.driving)}`,
+        ),
+    });
+    const ok = [...(o.imOkAt ?? [])];
+    for (let t = 0; t <= o.endT; t += 1000 / 60) {
+      if (t % 1000 < 1000 / 60)
+        e.handleGeo({
+          kind: 'geo',
+          t,
+          lat: 12.97,
+          lon: 77.59,
+          speedKmh: o.speedKmh,
+          accuracyM: 5,
+          heading: 0,
+        });
+      if (Math.round(t / (1000 / 60)) % 4 === 0) e.handleFace(face(t));
+      const braking = (o.brakeAt ?? []).some((b) => t >= b && t < b + 500);
+      const fwd = braking ? -0.6 * 9.80665 : 0;
+      e.handleMotion({ kind: 'motion', t, acc: [fwd, 0, 0], accG: [fwd, 0, 9.80665], gyro: [0, 0, 0] });
+      if (ok.length && t >= ok[0]) e.imOk(ok.shift()!);
+    }
+    return acts;
+  }
+
+  it('phone test: speeding is announced again within about a minute of I’M OK, and never sirens or SOS', () => {
+    const acts = drive({ speedKmh: 70, limitKmh: 50, endT: 150_000, imOkAt: [20_000] });
+    const raises = acts.filter((a) => a.includes(':raise:') || a.includes(':remind:'));
+    expect(raises[0]).toMatch(/:raise:1:l1_speeding$/);
+    const again = raises.find((a) => Number(a.split(':')[0]) > 20_000)!;
+    expect(again).toMatch(/l1_speeding$/);
+    expect(Number(again.split(':')[0])).toBeGreaterThanOrEqual(80_000);
+    expect(Number(again.split(':')[0])).toBeLessThan(86_000);
+    expect(acts.some((a) => /:(raise:[234]|countdown|sos)/.test(a))).toBe(false);
+  });
+
+  it('phone test: a new harsh brake after I’M OK is announced again', () => {
+    const acts = drive({ speedKmh: 40, endT: 60_000, brakeAt: [5000, 15_000, 35_000], imOkAt: [20_000] });
+    const after = acts.filter((a) => Number(a.split(':')[0]) > 20_000 && a.includes(':raise:1'));
+    expect(after.length).toBe(1);
+    expect(after[0]).toMatch(/l1_harsh$/);
   });
 
   it('builds a trip summary with a safety score', () => {

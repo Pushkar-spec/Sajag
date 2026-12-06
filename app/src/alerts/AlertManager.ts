@@ -13,6 +13,7 @@ const DISTRACTED: EventType[] = ['look_away', 'face_lost'];
 const HARSH: EventType[] = ['harsh_brake', 'rapid_accel', 'sharp_turn', 'swerve'];
 
 export function l1PromptFor(reasons: EventType[], fatigue: number, driving: number): PromptKey {
+  if (reasons.includes('face_lost') && !reasons.includes('look_away')) return 'face_missing';
   if (reasons.some((r) => DISTRACTED.includes(r))) return 'l1_distracted';
   if (reasons.some((r) => DROWSY.includes(r))) return 'l1_drowsy';
   if (reasons.includes('speeding') && !reasons.some((r) => HARSH.includes(r))) return 'l1_speeding';
@@ -73,12 +74,15 @@ export class AlertManager {
           if (a.level === 2) this.say('l2_alarm', true);
         }
         break;
-      case 'remind':
-        // A new microsleep while already at L1 (parked: no siren): beep, and repeat the voice
-        // unless it was said in the last 60 s.
+      case 'remind': {
+        // A new risk event while already at L1 (e.g. parked: no siren): beep, and repeat the
+        // voice unless it was said in the last 60 s. Ongoing speeding is reminded once a minute
+        // by the engine, so that voice is always spoken.
         this.beep();
-        this.say(l1PromptFor(state.reasons, state.fatigue, state.driving));
+        const key = l1PromptFor(state.reasons, state.fatigue, state.driving);
+        this.say(key, key === 'l1_speeding');
         break;
+      }
       case 'face_missing':
         // Two low beeps, then the voice. Queued after any alert that is still being spoken.
         this.beep(660, 150);

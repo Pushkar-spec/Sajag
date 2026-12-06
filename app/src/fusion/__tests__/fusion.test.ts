@@ -423,10 +423,18 @@ describe('engine', () => {
   });
 
   it('phone test: a new harsh brake after I’M OK is announced again', () => {
-    const acts = drive({ speedKmh: 40, endT: 60_000, brakeAt: [5000, 15_000, 35_000], imOkAt: [20_000] });
+    const acts = drive({ speedKmh: 40, endT: 60_000, brakeAt: [5000, 35_000], imOkAt: [20_000] });
     const after = acts.filter((a) => Number(a.split(':')[0]) > 20_000 && a.includes(':raise:1'));
     expect(after.length).toBe(1);
     expect(after[0]).toMatch(/l1_harsh$/);
+  });
+
+  it('three harsh brakes within 2 minutes are rash driving: announced after I’M OK, still capped at L1', () => {
+    const acts = drive({ speedKmh: 40, endT: 60_000, brakeAt: [5000, 15_000, 35_000], imOkAt: [20_000] });
+    const after = acts.filter((a) => Number(a.split(':')[0]) > 20_000 && a.includes(':raise:1'));
+    expect(after.length).toBe(1);
+    expect(after[0]).toMatch(/l1_rash$/);
+    expect(acts.some((a) => /:(raise:[234]|countdown|sos)/.test(a))).toBe(false);
   });
 
   it('builds a trip summary with a safety score', () => {

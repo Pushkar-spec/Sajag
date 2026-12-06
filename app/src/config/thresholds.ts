@@ -16,6 +16,11 @@
  * - 2026-12-06: phone test: speeding and driving alerts also went quiet after I'M OK. Every new
  *   risk event (face, driving or speeding) now ends the cooldown and repeats the L1 cue; ongoing
  *   speeding counts again every SPEEDING_REMIND_MS.
+ * - 2026-12-07: problem-statement alignment (docs/REQUIREMENTS_ALIGNMENT.md): driving 1D-CNN
+ *   wired with the rules as the safety net (DRIVING_MODEL_*), rash driving pattern (RASH_*),
+ *   phone use (PHONE_USE_*), lane weaving from sensors (WEAVE_*), the slow tiredness trend with
+ *   break reminders (TREND_*, BREAK_*), and per-driver learning (PROFILE_*). None of these
+ *   changes the alarm ladder: driving alone is still capped at L1.
  */
 
 // ---------- Calibration (§1) ----------
@@ -127,6 +132,67 @@ export const FORWARD_LEARN_MIN_G = 0.08;
 export const FORWARD_LEARN_MAX_START_KMH = 8;
 export const FORWARD_LEARN_SAMPLES = 40;
 
+// ---------- Driving-event model (1D-CNN, docs/MODELS_AND_TRAINING.md §3) ----------
+/** Model input: 2 s at 50 Hz, 6 vehicle-frame channels (ml/driving_events/preprocess.py). */
+export const DRIVING_MODEL_FS_HZ = 50;
+export const DRIVING_MODEL_WINDOW = 100;
+/** Classify once a second (50 % window overlap, as in training). */
+export const DRIVING_MODEL_HOP_MS = 1000;
+/** Only classify while moving: phone handling at a standstill is not driving. */
+export const DRIVING_MODEL_MIN_KMH = 10;
+/** A model event needs this class probability (the model's own confidence). */
+export const DRIVING_MODEL_MIN_P = 0.8;
+/**
+ * ...and the car's own acceleration must pass this fraction of the rule threshold (0.24 g for
+ * braking), so a model mistake on a smooth road can never raise an event.
+ */
+export const DRIVING_MODEL_FLOOR_RATIO = 0.6;
+/** A rule event of the same kind within this time of a model event is the same event. */
+export const DRIVING_MODEL_MATCH_MS = 2000;
+/** Wait this long after a model window before deciding (lets a held-back sharp turn arrive). */
+export const DRIVING_MODEL_DECIDE_MS = 4000;
+/** Model-only events earn this share of a rule event's driving-score points. */
+export const DRIVING_MODEL_POINTS_FACTOR = 0.6;
+/** Gaps in the motion stream longer than this make a window unusable. */
+export const DRIVING_MODEL_MAX_GAP_MS = 200;
+/** Average inference time above this switches the model off for the trip. */
+export const DRIVING_MODEL_MAX_LATENCY_MS = 60;
+
+// ---------- Rash driving (pattern rule) ----------
+export const RASH_WINDOW_MS = 120_000;
+/** Harsh events (brake, acceleration, sharp turn, swerve) within the window that make it rash. */
+export const RASH_MIN_EVENTS = 3;
+/** ...or this many while speeding (a swerve while speeding is rash on its own). */
+export const RASH_MIN_EVENTS_SPEEDING = 2;
+export const RASH_COOLDOWN_MS = 120_000;
+export const POINTS_RASH = 30;
+
+// ---------- Lane weaving (fatigue sign from the motion sensors) ----------
+export const WEAVE_MIN_KMH = 40;
+/** Lateral acceleration inside ±this is "centred" (hysteresis band between half-swings). */
+export const WEAVE_ZERO_BAND_G = 0.05;
+/** A half-swing counts when its peak is in [MIN, MAX] g and it lasts [MIN, MAX] ms. */
+export const WEAVE_MIN_G = 0.08;
+export const WEAVE_MAX_G = 0.4;
+export const WEAVE_SWING_MIN_MS = 500;
+export const WEAVE_SWING_MAX_MS = 4000;
+/** This many consecutive half-swings within the window is one weaving episode. */
+export const WEAVE_MIN_SWINGS = 6;
+export const WEAVE_WINDOW_MS = 20_000;
+export const WEAVE_COOLDOWN_MS = 60_000;
+/** Fatigue score from weaving: one episode in 5 min = half of this, two or more = all of it. */
+export const F_WEAVE_FULL = 40;
+
+// ---------- Phone use (distraction) ----------
+/** Leaving the Sajag screen this long while moving counts as phone use. */
+export const PHONE_USE_MIN_MS = 3000;
+export const PHONE_USE_MIN_KMH = 10;
+/** Longer than this away is not phone use (screen switched off, phone put away). */
+export const PHONE_USE_MAX_MS = 5 * 60_000;
+/** Fatigue-score floor after phone use (driver-state side), held for this long. */
+export const F_PHONE_USE_FLOOR = 50;
+export const F_PHONE_USE_HOLD_MS = 30_000;
+
 // ---------- Speeding (§5) ----------
 export const SPEEDING_TOLERANCE = 1.1;
 export const SPEEDING_HOLD_MS = 5000;
@@ -200,6 +266,73 @@ export const NO_FACE_REARM_MS = 1000;
 export const PARKED_SPEED_KMH = 5;
 export const PARKED_HOLD_MS = 30_000;
 
+// ---------- Tiredness trend: the slow layer (docs/REQUIREMENTS_ALIGNMENT.md) ----------
+/** Fatigue signs fade out linearly over this window. */
+export const TREND_SIGNS_WINDOW_MS = 30 * 60_000;
+export const TREND_SIGN_POINTS: Partial<Record<string, number>> = {
+  microsleep: 15,
+  head_nod: 8,
+  lane_weave: 6,
+  long_blink: 4,
+  yawn: 4,
+};
+export const TREND_SIGNS_MAX = 40;
+/** Time since the last break: 0 under 1 h, 15 at 2 h, 30 at 3 h and above. */
+export const TREND_BREAK_MAX = 30;
+/** Body clock (Brake: drivers most often fall asleep 2–6 am and 2–4 pm). */
+export const TREND_CLOCK_DEEP = 20; // 02:00–06:00
+export const TREND_CLOCK_LATE = 10; // 22:00–02:00
+export const TREND_CLOCK_AFTERNOON = 10; // 14:00–16:00
+/** Last night's sleep (AAA 2016: 6–7 h ×1.3, 5–6 h ×1.9, 4–5 h ×4.3, < 4 h ×11.5 crash risk). */
+export const TREND_SLEEP_POINTS: Record<string, number> = {
+  lt4: 35,
+  '4to5': 25,
+  '5to6': 12,
+  '6to7': 5,
+  ge7: 0,
+};
+/** PERCLOS above the driver's normal: points from +MARGIN up to +MARGIN+SPAN over 5 minutes. */
+export const TREND_PERCLOS_MAX = 20;
+export const TREND_PERCLOS_MARGIN = 0.03;
+export const TREND_PERCLOS_SPAN = 0.1;
+export const TREND_PERCLOS_WINDOW_MS = 5 * 60_000;
+/** Population normal PERCLOS until the driver profile has learned this driver's own. */
+export const PERCLOS_NORMAL_DEFAULT = 0.06;
+export const TREND_TIRING = 35;
+export const TREND_TIRED = 60;
+export const TREND_STEP_MS = 1000;
+/** Break planning (Brake: a break every two hours). */
+export const BREAK_INTERVAL_MS = 2 * 3600_000;
+/** Shorter at night (22:00–06:00) or after under 6 hours of sleep. */
+export const BREAK_INTERVAL_SHORT_MS = 90 * 60_000;
+/** A stop this long counts as a break and resets the time since the last break. */
+export const BREAK_MIN_STOP_MS = 10 * 60_000;
+export const BREAK_REPEAT_MS = 20 * 60_000;
+export const BREAK_SOON_REPEAT_MS = 30 * 60_000;
+/** The personal reminder comes this long before the driver usually tires (never before 30 min). */
+export const BREAK_PERSONAL_LEAD_MS = 10 * 60_000;
+export const BREAK_PERSONAL_MIN_MS = 30 * 60_000;
+
+// ---------- Per-driver learning (driver profile) ----------
+/** Trips with less driving than this do not teach the profile (desk tests, false starts). */
+export const PROFILE_MIN_TRIP_MS = 3 * 60_000;
+/** Running average: trip n counts 1/n until it reaches this floor (from the fifth trip). */
+export const PROFILE_MIN_WEIGHT = 0.2;
+/** Today's calibration is kept within ±this of the learned eye values once the profile has... */
+export const PROFILE_GUARD_RATIO = 0.15;
+/** ...this many trips. */
+export const PROFILE_GUARD_MIN_TRIPS = 2;
+/** Mouth at rest: kept within ± this (MAR units) of the learned value. */
+export const PROFILE_GUARD_MAR = 0.05;
+/** Normal PERCLOS is learned from the first minutes of trips with no fatigue sign in them. */
+export const PROFILE_EARLY_MS = 15 * 60_000;
+export const PROFILE_EARLY_MIN_MS = 5 * 60_000;
+/** Hour-of-day history fades by this factor per trip, so habits can change. */
+export const PROFILE_HOUR_DECAY = 0.95;
+/** A risky hour needs this much driving history and twice the driver's usual fatigue rate. */
+export const PROFILE_RISKY_MIN_DRIVING_MIN = 20;
+export const PROFILE_RISKY_RATE_FACTOR = 2;
+
 // ---------- Engine / performance ----------
 export const FUSION_TICK_MS = 100;
 export const LOW_FPS = 10;
@@ -214,6 +347,9 @@ export const SAFETY_PENALTY: Partial<Record<string, number>> = {
   swerve: 3,
   long_blink: 2,
   microsleep: 5,
+  rash_driving: 5,
+  phone_use: 3,
+  lane_weave: 2,
 };
 export const SAFETY_PENALTY_SPEEDING_MIN = 1;
 export const SAFETY_PENALTY_L2 = 3;

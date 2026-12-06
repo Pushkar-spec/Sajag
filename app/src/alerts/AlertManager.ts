@@ -8,14 +8,16 @@ import { promptText, type PromptKey } from '../config/i18n';
 import type { LadderAction } from './ladder';
 import type { EventType, Language, RiskState } from '../types';
 
-const DROWSY: EventType[] = ['microsleep', 'long_blink', 'yawn', 'head_nod'];
+const DROWSY: EventType[] = ['microsleep', 'long_blink', 'yawn', 'head_nod', 'lane_weave'];
 const DISTRACTED: EventType[] = ['look_away', 'face_lost'];
 const HARSH: EventType[] = ['harsh_brake', 'rapid_accel', 'sharp_turn', 'swerve'];
 
 export function l1PromptFor(reasons: EventType[], fatigue: number, driving: number): PromptKey {
+  if (reasons.includes('phone_use')) return 'l1_phone';
   if (reasons.includes('face_lost') && !reasons.includes('look_away')) return 'face_missing';
   if (reasons.some((r) => DISTRACTED.includes(r))) return 'l1_distracted';
   if (reasons.some((r) => DROWSY.includes(r))) return 'l1_drowsy';
+  if (reasons.includes('rash_driving')) return 'l1_rash';
   if (reasons.includes('speeding') && !reasons.some((r) => HARSH.includes(r))) return 'l1_speeding';
   if (reasons.some((r) => HARSH.includes(r))) return 'l1_harsh';
   return fatigue >= driving ? 'l1_drowsy' : 'l1_harsh';
@@ -91,6 +93,19 @@ export class AlertManager {
         break;
       case 'rest':
         this.say('l3_rest', true);
+        break;
+      case 'break':
+        // Slow layer: a soft two-note chime, then the voice. Never the siren.
+        this.beep(660, 160, 0.18);
+        setTimeout(() => this.beep(880, 220, 0.18), 200);
+        this.say(
+          a.reason === 'personal' ? 'break_personal' : a.level === 'now' ? 'break_now' : 'break_soon',
+          true,
+          false,
+        );
+        break;
+      case 'notice':
+        this.say(a.prompt, true, false);
         break;
       case 'countdown':
         this.say('l4_countdown', true);

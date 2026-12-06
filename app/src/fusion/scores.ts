@@ -14,6 +14,10 @@ export interface FatigueInputs {
   /** Session time of the most recent microsleep, or null. */
   lastMicrosleepT: number | null;
   t: number;
+  /** Lane-weaving episodes in the last 5 min (fatigue sign from the motion sensors). */
+  weaves5min?: number;
+  /** Session time of the last phone use while moving (distraction), or null. */
+  lastPhoneUseT?: number | null;
 }
 
 export function distractionScore(ms: number): number {
@@ -35,6 +39,10 @@ export function fatigueScore(i: FatigueInputs): number {
   let f = Math.max(fatigue, distractionScore(i.distractionMs));
   if (i.lastMicrosleepT != null && i.t - i.lastMicrosleepT <= T.F_MICROSLEEP_HOLD_MS) {
     f = Math.max(f, T.F_MICROSLEEP_FLOOR);
+  }
+  if (i.weaves5min) f = Math.max(f, T.F_WEAVE_FULL * Math.min(1, i.weaves5min / 2));
+  if (i.lastPhoneUseT != null && i.t - i.lastPhoneUseT <= T.F_PHONE_USE_HOLD_MS) {
+    f = Math.max(f, T.F_PHONE_USE_FLOOR);
   }
   return Math.min(100, f);
 }

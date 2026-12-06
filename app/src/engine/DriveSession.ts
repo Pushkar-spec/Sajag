@@ -14,12 +14,34 @@ import {
 } from '../calibration/calibrator';
 import { AlertManager } from '../alerts/AlertManager';
 import { EyeStateModel, type EyeModelStatus } from '../pipeline/face/EyeStateModel';
+import { DrivingEventModel, type DrivingModelStatus } from '../pipeline/motion/DrivingEventModel';
+import {
+  compareWithUsual,
+  guardCalibration,
+  learnFromTrip,
+  type DriverProfile,
+} from '../profile/driverProfile';
 import { FaceTracker } from '../pipeline/face/FaceTracker';
 import { SpeedLimitService } from '../pipeline/speed/speedLimit';
 import { SampleBus, type SignalSource } from '../sources/SampleBus';
 import { SessionRecorder } from '../sources/SessionRecorder';
-import { idbLimitCache, putEvent, putTrip, saveCalibration } from '../sync/db';
-import type { CalibrationProfile, FaceFeatures, Language, RiskState, Sample, TripSummary } from '../types';
+import {
+  idbLimitCache,
+  loadDriverProfile,
+  putEvent,
+  putTrip,
+  saveCalibration,
+  saveDriverProfile,
+} from '../sync/db';
+import type {
+  CalibrationProfile,
+  FaceFeatures,
+  Language,
+  RiskState,
+  Sample,
+  SleepBand,
+  TripSummary,
+} from '../types';
 import { Engine, type EngineSnapshot } from './Engine';
 
 export type Phase = 'loading' | 'calibrating' | 'driving' | 'ended' | 'error';
@@ -44,6 +66,8 @@ export interface SessionView {
     latencyMs: number;
     backend: string | null;
   };
+  /** Driving-event model: 'off' when disabled in Settings. */
+  drivingModel: { status: DrivingModelStatus | 'off'; latencyMs: number };
 }
 
 export interface DriveSessionOptions {
@@ -54,6 +78,12 @@ export interface DriveSessionOptions {
   onTripEnd?: () => void;
   /** Load the eye-state model as a second opinion on eye closure (default true). */
   eyeModel?: boolean;
+  /** Load the driving-event 1D-CNN next to the driving rules (default true). */
+  drivingModel?: boolean;
+  /** Last night's sleep from the pre-trip check (null = not answered). */
+  sleep?: SleepBand | null;
+  /** Called after the driver profile has learned from this trip (e.g. to sync it). */
+  onProfile?: (p: DriverProfile) => void;
 }
 
 export class DriveSession {
@@ -66,6 +96,11 @@ export class DriveSession {
   report: ReturnType<Engine['evalReport']> | null = null;
   private engine: Engine | null = null;
   private eyeModel: EyeStateModel | null = null;
+  private drivingModel: DrivingEventModel | null = null;
+  private driverProfile: DriverProfile | null = null;
+  private calibrationUsed: CalibrationProfile | null = null;
+  /** Phone use: when the Sajag screen was hidden mid-drive, and the speed at that moment. */
+  private hidden: { at: number; speedKmh: number | null } | null = null;
   private calib = createCalibrationBuffer();
   private unsub: (() => void) | null = null;
   private wakeLock: WakeLockSentinel | null = null;
@@ -74,7 +109,19 @@ export class DriveSession {
   private stoppedSince: number | null = null;
   private wallOffset = Date.now() - performance.now();
   private onVisibility = () => {
-    if (document.visibilityState === 'visible' && this.view.phase === 'driving') void this.lockScreen();
+    if (this.view.phase !== 'driving' || this.replay) return;
+    if (document.visibilityState === 'hidden') {
+      this.hidden = { at: performance.now(), speedKmh: this.engine?.snapshot().speedKmh ?? null };
+      return;
+    }
+    void this.lockScreen();
+    // Back on the Sajag screen: leaving it while moving (another app, a call) is phone use.
+    const h = this.hidden;
+    this.hidden = null;
+    if (h && this.engine) {
+      const now = performance.now();
+      this.engine.phoneUse(Math.max(now, this.engine.snapshot().t), now - h.at, h.speedKmh);
+    }
   };
   view: SessionView = {
     phase: 'loading',
@@ -90,6 +137,7 @@ export class DriveSession {
     recording: false,
     motionSeen: false,
     eyeModel: { status: 'off', threshold: null, latencyMs: 0, backend: null },
+    drivingModel: { status: 'off', latencyMs: 0 },
   };
 
   constructor(private readonly opts: DriveSessionOptions) {
@@ -126,6 +174,13 @@ export class DriveSession {
           if (m.status === 'ready' && this.eyeModel === m && early) this.tracker.eyeModel = m;
         });
       }
+      if (this.opts.drivingModel !== false) {
+        const dm = new DrivingEventModel();
+        this.drivingModel = dm;
+        void dm.load();
+      }
+      // What Sajag learned on past trips (live drives only: replays never teach the profile).
+      if (!this.replay) this.driverProfile = await loadDriverProfile().catch(() => null);
       await this.tracker.init();
       this.unsub = this.bus.subscribe((s) => this.onSample(s));
       // Replay wall clock: map session time 0 to "now" so night factor etc. follow the clock.
@@ -201,14 +256,22 @@ export class DriveSession {
       return;
     }
     this.alerts.say('calib_done', true);
-    if (!this.replay) void saveCalibration(r.profile);
-    this.startEngine(r.profile);
+    // Per-driver learning: today's calibration is kept close to what past trips learned.
+    const g = guardCalibration(r.profile, this.driverProfile);
+    const warnings = [...r.warnings];
+    if (g.adjusted.length)
+      warnings.push(
+        "Today's calibration was unusual, so Sajag kept it close to your learned profile (eyes / mouth).",
+      );
+    if (!this.replay) void saveCalibration(g.profile);
+    this.calibrationUsed = g.profile;
+    this.startEngine(g.profile);
     this.update({
       phase: 'driving',
       calibProgress: 1,
       calibHint: null,
-      calibWarnings: r.warnings,
-      eyeModel: { ...this.eyeModelView(), threshold: r.profile.eyeModelThreshold ?? null },
+      calibWarnings: warnings,
+      eyeModel: { ...this.eyeModelView(), threshold: g.profile.eyeModelThreshold ?? null },
     });
   }
 
@@ -223,6 +286,9 @@ export class DriveSession {
       onForwardLearned: (fwd) => {
         if (!this.replay) void saveCalibration({ ...profile, forwardPhone: fwd });
       },
+      classifyDriving: this.drivingModel ? (w) => this.drivingModel?.classify(w) ?? null : undefined,
+      sleep: this.opts.sleep ?? null,
+      driverProfile: this.driverProfile,
     });
   }
 
@@ -237,11 +303,17 @@ export class DriveSession {
   }
 
   private publishSnapshot() {
+    const dm = this.drivingModel;
+    if (this.engine) {
+      const ai = this.eyeModel?.status === 'ready' || dm?.status === 'ready';
+      this.engine.mode = ai ? 'full' : 'basic';
+    }
     this.update({
       snapshot: this.engine?.snapshot() ?? null,
       fps: this.tracker.fps,
       recording: this.recorder.active,
       eyeModel: this.eyeModelView(),
+      drivingModel: { status: dm?.status ?? 'off', latencyMs: Math.round(dm?.latencyMs ?? 0) },
     });
   }
 
@@ -266,6 +338,30 @@ export class DriveSession {
     return rec;
   }
 
+  /**
+   * Per-driver learning: compares the trip with the driver's usual (before learning from it),
+   * then updates and saves the profile. A failure here never loses the trip.
+   */
+  private async learnFromTrip(engine: Engine, summary: TripSummary): Promise<TripSummary> {
+    try {
+      const before = this.driverProfile ?? (await loadDriverProfile());
+      const learning = engine.tripLearning(summary, this.calibrationUsed);
+      const usual = compareWithUsual(before, {
+        counts: summary.counts,
+        drivingHours: learning.drivingMs / 3600_000,
+        safetyScore: summary.safetyScore,
+      });
+      const after = learnFromTrip(before, learning);
+      if (after === before) return { ...summary, usual };
+      await saveDriverProfile(after);
+      this.driverProfile = after;
+      this.opts.onProfile?.(after);
+      return { ...summary, usual, learnedTrips: after.trips };
+    } catch {
+      return summary;
+    }
+  }
+
   async end(): Promise<TripSummary | null> {
     if (this.viewTimer) clearInterval(this.viewTimer);
     this.unsub?.();
@@ -275,6 +371,8 @@ export class DriveSession {
     this.tracker.eyeModel = null;
     this.eyeModel?.dispose();
     this.eyeModel = null;
+    this.drivingModel?.dispose();
+    this.drivingModel = null;
     document.removeEventListener('visibilitychange', this.onVisibility);
     await this.wakeLock?.release().catch(() => undefined);
     let summary: TripSummary | null = null;
@@ -282,7 +380,10 @@ export class DriveSession {
       summary = this.engine.finish();
       this.report = this.engine.evalReport();
       for (const e of this.engine.allEvents()) await putEvent(e).catch(() => undefined);
-      if (!this.replay) await putTrip(summary).catch(() => undefined);
+      if (!this.replay) {
+        summary = await this.learnFromTrip(this.engine, summary);
+        await putTrip(summary).catch(() => undefined);
+      }
     }
     this.update({ phase: 'ended', summary });
     this.opts.onTripEnd?.();

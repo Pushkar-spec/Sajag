@@ -33,6 +33,25 @@ import {
   type MotionState,
 } from '../pipeline/motion/events';
 import { createSpeedingState, stepSpeeding, type SpeedingState } from '../pipeline/speed/speeding';
+import {
+  buildWindow,
+  createModelWindowState,
+  gyroToXyz,
+  pushSample,
+  windowPeaks,
+  type ModelWindowState,
+} from '../pipeline/motion/modelWindow';
+import {
+  createModelFusionState,
+  decideModel,
+  noteRuleEvent,
+  stepModelWindow,
+  type ModelFusionState,
+} from '../pipeline/motion/modelEvents';
+import { createRashState, noteDrivingEvent, type RashState } from '../pipeline/motion/rash';
+import { createWeaveState, stepWeave, type WeaveState } from '../pipeline/motion/weave';
+import { TirednessTrend, type TrendView } from '../fusion/tiredness';
+import { FATIGUE_SIGNS, riskyHours, type DriverProfile, type TripLearning } from '../profile/driverProfile';
 import { AlertLadder, type LadderAction, type OverrideKind } from '../alerts/ladder';
 import { Agreement, DrivingScore, fatigueScore, isNight, riskScore } from '../fusion/scores';
 import { buildSummary } from '../fusion/tripSummary';
@@ -40,12 +59,14 @@ import type {
   AlertLevel,
   CalibrationProfile,
   DetectorEvent,
+  EventSource,
   EventType,
   FaceFeatures,
   GeoSample,
   MotionSample,
   RiskEvent,
   RiskState,
+  SleepBand,
   TripSummary,
 } from '../types';
 
@@ -61,6 +82,15 @@ export interface EngineDeps {
   onAction?: (a: LadderAction, state: RiskState) => void;
   onForwardLearned?: (forwardPhone: [number, number, number]) => void;
   newId?: () => string;
+  /**
+   * Driving-event 1D-CNN: class probabilities for one (100, 6) window, or null while it is off.
+   * Missing or failing = rules only (the rules are always on).
+   */
+  classifyDriving?: (window: Float32Array) => number[] | null;
+  /** Last night's sleep from the pre-trip check (slow layer). */
+  sleep?: SleepBand | null;
+  /** What Sajag has learned about this driver over past trips (slow layer, reminders). */
+  driverProfile?: DriverProfile | null;
 }
 
 export interface EngineSnapshot extends RiskState {
@@ -79,9 +109,22 @@ export interface EngineSnapshot extends RiskState {
   position: { lat: number | null; lon: number | null };
   /** How long the face has been out of view (0 when it is visible). */
   noFaceMs: number;
+  /** Slow layer: tiredness trend and break planning. */
+  tiredness: TrendView;
+  /** Driving model activity this trip (windows classified, events it added or confirmed). */
+  drivingModel: { windows: number; modelOnly: number; confirmed: number };
 }
 
-const ALERT_TYPES = new Set<EventType>(['alert_raised', 'alert_cleared', 'im_ok', 'rest_suggested', 'sos']);
+const ALERT_TYPES = new Set<EventType>([
+  'alert_raised',
+  'alert_cleared',
+  'im_ok',
+  'rest_suggested',
+  'break_reminder',
+  'sos',
+]);
+const RULE_DRIVING = new Set<EventType>(['harsh_brake', 'rapid_accel', 'sharp_turn', 'swerve']);
+const FATIGUE_SIGN_SET = new Set<EventType>(FATIGUE_SIGNS);
 const REASON_WINDOW_MS = 30_000;
 
 export class Engine {
@@ -130,12 +173,39 @@ export class Engine {
   private faceCueT = -Infinity;
   private state: RiskState;
   mode: 'full' | 'basic' = 'basic';
+  // ---- driving model, rash driving, lane weaving, phone use ----
+  private modelWin: ModelWindowState = createModelWindowState();
+  private modelFusion: ModelFusionState = createModelFusionState();
+  private lastModelT = -Infinity;
+  private modelStats = { windows: 0, modelOnly: 0, confirmed: 0 };
+  private rash: RashState = createRashState();
+  private weave: WeaveState = createWeaveState();
+  private weaveTimes: number[] = [];
+  private lastPhoneUseT: number | null = null;
+  // ---- slow layer and per-driver learning ----
+  private trend: TirednessTrend;
+  private learn = {
+    drivingMinByHour: Array(24).fill(0) as number[],
+    fatigueByHour: Array(24).fill(0) as number[],
+    firstFatigueMin: null as number | null,
+    earlySum: 0,
+    earlyN: 0,
+    earlyFatigue: false,
+    lastEarlyT: -Infinity,
+  };
 
   constructor(private readonly deps: EngineDeps) {
     this.tripId = deps.tripId ?? uuid();
     this.newId = deps.newId ?? uuid;
     this.axis = createAxisState(deps.profile.gravityPhone, deps.profile.forwardPhone);
     this.state = { t: 0, fatigue: 0, driving: 0, risk: 0, level: 0, reasons: [], mode: this.mode };
+    const dp = deps.driverProfile ?? null;
+    this.trend = new TirednessTrend({
+      sleep: deps.sleep ?? null,
+      perclosNormal: dp?.perclosNormal ?? null,
+      tiringOnsetMin: dp?.tiringOnsetMin ?? null,
+      riskyHours: dp ? riskyHours(dp) : [],
+    });
   }
 
   // ------------------------------------------------------------------ inputs
@@ -203,9 +273,87 @@ export class Engine {
     const v = toVehicleFrame(a, this.axis);
     for (const e of stepMotion(this.motion, s.t, v, this.newId)) {
       this.driving.add(e.t + e.durationMs, pointsFor(e.type, e.severity * T.SEVERITY_MAX_SCALE));
-      this.record(e);
+      this.record(e, this.ladder.level, 'rule');
+      noteRuleEvent(this.modelFusion, e);
+      this.checkRash(e.t + e.durationMs, e.type);
     }
+    const weave = stepWeave(this.weave, s.t, this.motion.last.latG, this.speedKmh, this.newId);
+    if (weave) {
+      this.weaveTimes.push(s.t);
+      this.record(weave);
+    }
+    this.stepDrivingModel(s, a);
     this.tick(false);
+  }
+
+  /**
+   * Driving-event model, once a second while moving: classify the last 2 s, then decide older
+   * candidates against the rule events (confirmed by both, or a model-only event). With no model
+   * (or a failed one) this does nothing and the rules carry on alone.
+   */
+  private stepDrivingModel(s: MotionSample, linAcc: [number, number, number]) {
+    const classify = this.deps.classifyDriving;
+    if (!classify) return;
+    pushSample(this.modelWin, s.t, linAcc, gyroToXyz(s.gyro), this.axis);
+    if (s.t - this.lastModelT >= T.DRIVING_MODEL_HOP_MS && (this.speedKmh ?? 0) >= T.DRIVING_MODEL_MIN_KMH) {
+      const w = buildWindow(this.modelWin, s.t);
+      if (w) {
+        this.lastModelT = s.t;
+        const probs = classify(w);
+        if (probs) {
+          this.modelStats.windows += 1;
+          stepModelWindow(this.modelFusion, s.t, probs, windowPeaks(w), this.speedKmh, this.newId);
+        }
+      }
+    }
+    for (const d of decideModel(this.modelFusion, s.t)) {
+      if (d.kind === 'confirm') {
+        const ev = this.events.get(d.ruleId);
+        if (ev && ev.source !== 'both') {
+          this.modelStats.confirmed += 1;
+          const up: RiskEvent = { ...ev, source: 'both' };
+          this.events.set(ev.id, up);
+          this.deps.onEvent?.(up);
+        }
+        continue;
+      }
+      const e = d.event;
+      this.modelStats.modelOnly += 1;
+      this.driving.add(e.t + e.durationMs, pointsFor(e.type, d.scale) * T.DRIVING_MODEL_POINTS_FACTOR);
+      this.record(e, this.ladder.level, 'model');
+      this.checkRash(e.t + e.durationMs, e.type);
+    }
+  }
+
+  /** Rash driving: a pattern over the harsh events (rule or model) and speeding. */
+  private checkRash(t: number, type: EventType) {
+    if (!RULE_DRIVING.has(type)) return;
+    const rash = noteDrivingEvent(this.rash, t, type, this.speeding.emitted, this.newId);
+    if (!rash) return;
+    this.driving.add(t, T.POINTS_RASH);
+    this.record(rash);
+  }
+
+  /**
+   * The driver left the Sajag screen for `awayMs` while moving (another app, a call): recorded
+   * as phone use when they come back, which raises the distraction cue ("Please don't use the
+   * phone while driving"). Called by the DriveSession; ignored when parked or too short.
+   */
+  phoneUse(t: number, awayMs: number, speedKmh: number | null) {
+    if (awayMs < T.PHONE_USE_MIN_MS || awayMs > T.PHONE_USE_MAX_MS) return;
+    if ((speedKmh ?? 0) < T.PHONE_USE_MIN_KMH) return;
+    this.advance(t);
+    this.lastPhoneUseT = t;
+    this.record({
+      id: this.newId(),
+      type: 'phone_use',
+      t: t - awayMs,
+      durationMs: Math.round(awayMs),
+      severity: Math.min(1, awayMs / 10_000),
+      peakValue: Math.round(awayMs / 100) / 10,
+      final: true,
+    });
+    this.tick(true);
   }
 
   handleGeo(g: GeoSample) {
@@ -224,8 +372,10 @@ export class Engine {
     this.prevSpeedKmh = this.speedKmh;
     this.speedKmh = g.speedKmh;
     if (g.speedKmh != null && g.speedKmh < 3) this.lastStoppedT = g.t;
-    if (this.lastGeoT != null && (g.speedKmh ?? 0) > T.PARKED_SPEED_KMH)
+    if (this.lastGeoT != null && (g.speedKmh ?? 0) > T.PARKED_SPEED_KMH) {
       this.drivingMs += g.t - this.lastGeoT;
+      this.learn.drivingMinByHour[this.deps.wallClock(g.t).getHours()] += (g.t - this.lastGeoT) / 60_000;
+    }
     this.lastGeoT = g.t;
     if (hasPos) this.limit = this.deps.speedLimit?.(g.lat, g.lon) ?? this.limit;
     const sp = stepSpeeding(this.speeding, g.t, g.speedKmh, this.limit?.limitKmh ?? null, this.newId);
@@ -280,6 +430,9 @@ export class Engine {
       distractionMs: distractionMs(this.face, t),
       lastMicrosleepT: this.lastMicrosleepT,
       t,
+      weaves5min: (this.weaveTimes = this.weaveTimes.filter((x) => t - x <= T.EPISODE_COUNT_WINDOW_MS))
+        .length,
+      lastPhoneUseT: this.lastPhoneUseT,
     });
     const D = this.driving.value(t);
     const R = riskScore(F, D, {
@@ -333,6 +486,7 @@ export class Engine {
     if (this.pendingNoFaceMs != null && this.ladder.level < 4 && !cueSaidIt)
       actions.push({ kind: 'face_missing', ms: Math.round(this.pendingNoFaceMs) });
     this.pendingNoFaceMs = null;
+    actions.push(...this.stepSlowLayer(t));
     this.riskSum += st.risk;
     this.riskSamples += 1;
     this.maxRisk = Math.max(this.maxRisk, st.risk);
@@ -340,6 +494,70 @@ export class Engine {
     this.applyActions(actions);
     this.lastAgree = agree;
     this.recordEval(t, st);
+  }
+
+  // ------------------------------------------------------------------ slow layer
+
+  /**
+   * Tiredness trend and break planning (once a second), plus what this trip teaches the driver
+   * profile. Reminders are chime + voice only, and wait while an alarm (L2+) is sounding.
+   */
+  private stepSlowLayer(t: number): LadderAction[] {
+    const covered = perclosCoverageMs(this.face) >= T.PERCLOS_MIN_COVERAGE_MS;
+    const pc = covered ? perclos(this.face) : null;
+    const moving = (this.speedKmh ?? 0) > T.PARKED_SPEED_KMH;
+    const L = this.learn;
+    if (pc != null && moving && this.drivingMs <= T.PROFILE_EARLY_MS && t - L.lastEarlyT >= 1000) {
+      L.lastEarlyT = t;
+      L.earlySum += pc;
+      L.earlyN += 1;
+    }
+    const acts = this.trend.step({
+      t,
+      speedKmh: this.speedKmh,
+      perclos: pc,
+      localHour: this.deps.wallClock(t).getHours(),
+    });
+    const out: LadderAction[] = [];
+    for (const a of acts) {
+      if (a.kind === 'break') {
+        if (this.ladder.level >= 2) continue;
+        this.record(
+          {
+            id: this.newId(),
+            type: 'break_reminder',
+            t,
+            durationMs: 0,
+            severity: a.level === 'now' ? 0.6 : 0.3,
+            peakValue: this.trend.view.value,
+            final: true,
+          },
+          this.ladder.level,
+        );
+      }
+      out.push(a);
+    }
+    return out;
+  }
+
+  /** Everything this trip teaches the driver profile (call after finish()). */
+  tripLearning(summary: TripSummary, calibration: CalibrationProfile | null): TripLearning {
+    const L = this.learn;
+    const earlyOk = !L.earlyFatigue && L.earlyN * 1000 >= T.PROFILE_EARLY_MIN_MS;
+    const speedingMs = this.allEvents()
+      .filter((e) => e.type === 'speeding')
+      .reduce((a, e) => a + e.durationMs, 0);
+    return {
+      drivingMs: this.drivingMs,
+      calibration,
+      earlyPerclos: earlyOk ? L.earlySum / L.earlyN : null,
+      firstFatigueMin: L.firstFatigueMin,
+      drivingMinByHour: L.drivingMinByHour.map((m) => Math.round(m * 10) / 10),
+      fatigueByHour: L.fatigueByHour,
+      counts: summary.counts,
+      speedingMin: speedingMs / 60_000,
+      safetyScore: summary.safetyScore,
+    };
   }
 
   // ------------------------------------------------------------------ evaluation (E3)
@@ -424,9 +642,10 @@ export class Engine {
     }
   }
 
-  private record(e: DetectorEvent, level: AlertLevel = this.ladder.level) {
+  private record(e: DetectorEvent, level: AlertLevel = this.ladder.level, source?: EventSource) {
     const prev = this.events.get(e.id);
     if (!ALERT_TYPES.has(e.type)) this.noteEvidence(e, !prev);
+    if (!prev && FATIGUE_SIGN_SET.has(e.type)) this.noteFatigueSign(e);
     const ev: RiskEvent = {
       id: e.id,
       tripId: this.tripId,
@@ -440,10 +659,20 @@ export class Engine {
       speedKmh: this.speedKmh != null ? Math.round(this.speedKmh) : null,
       lat: this.lat != null ? roundCoord(this.lat) : null,
       lon: this.lon != null ? roundCoord(this.lon) : null,
+      ...(prev?.source || source ? { source: prev?.source ?? source } : {}),
     };
     this.events.set(e.id, ev);
     if (!ALERT_TYPES.has(e.type) && !prev) this.recent.push({ t: this.t, type: e.type });
     this.deps.onEvent?.(ev);
+  }
+
+  /** A new fatigue sign: feeds the tiredness trend and what the profile learns from this trip. */
+  private noteFatigueSign(e: DetectorEvent) {
+    this.trend.noteEvent(this.t, e.type);
+    const L = this.learn;
+    L.fatigueByHour[this.deps.wallClock(this.t).getHours()] += 1;
+    L.firstFatigueMin ??= Math.round((this.drivingMs / 60_000) * 10) / 10;
+    if (this.drivingMs <= T.PROFILE_EARLY_MS) L.earlyFatigue = true;
   }
 
   /**
@@ -480,6 +709,8 @@ export class Engine {
       distanceKm: this.distanceM / 1000,
       position: { lat: this.lat, lon: this.lon },
       noFaceMs: this.noFaceMs(),
+      tiredness: this.trend.view,
+      drivingModel: { ...this.modelStats },
     };
   }
 
@@ -489,9 +720,12 @@ export class Engine {
 
   /** Ends the trip: flushes held-back events and returns the summary. */
   finish(): TripSummary {
-    for (const e of flushMotion(this.motion)) this.record(e);
+    for (const e of flushMotion(this.motion)) {
+      this.record(e, this.ladder.level, 'rule');
+      this.checkRash(e.t + e.durationMs, e.type);
+    }
     const startT = this.startT ?? this.t;
-    return buildSummary(
+    const summary = buildSummary(
       {
         tripId: this.tripId,
         startedAt: this.deps.wallClock(startT),
@@ -504,5 +738,10 @@ export class Engine {
       },
       this.allEvents(),
     );
+    return {
+      ...summary,
+      tirednessMax: Math.round(this.trend.max),
+      modelOnlyEvents: this.modelStats.modelOnly,
+    };
   }
 }

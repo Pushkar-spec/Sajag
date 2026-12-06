@@ -2,10 +2,19 @@
 import { useEffect, useState } from 'react';
 import { primeAudio } from '../alerts/AlertManager';
 import { requestMotionPermission, LiveSource } from '../sources/LiveSource';
-import { listTrips, type Settings } from '../sync/db';
+import { currentSleep, listTrips, type Settings } from '../sync/db';
 import type { SignalSource } from '../sources/SampleBus';
-import type { TripSummary } from '../types';
+import type { SleepBand, TripSummary } from '../types';
 import { CloudSettings } from './CloudSettings';
+import { LearnedPanel } from './LearnedPanel';
+
+const SLEEP_CHOICES: { band: SleepBand; label: string }[] = [
+  { band: 'lt4', label: 'Under 4 h' },
+  { band: '4to5', label: '4–5 h' },
+  { band: '5to6', label: '5–6 h' },
+  { band: '6to7', label: '6–7 h' },
+  { band: 'ge7', label: '7 h +' },
+];
 
 /** Commit of this build (set by the deploy's build command), shown so testers can tell builds apart. */
 const BUILD: string = import.meta.env.VITE_BUILD || 'dev';
@@ -40,6 +49,8 @@ export function Home(props: {
     props.onStart(new LiveSource({ simulatedSpeedKmh: settings.simulatedSpeedKmh }));
   };
 
+  const sleep = currentSleep(settings);
+
   return (
     <div className="mx-auto flex min-h-full max-w-md flex-col gap-4 p-6">
       <header className="flex items-center justify-between">
@@ -50,6 +61,27 @@ export function Home(props: {
       <div className="rounded-xl bg-slate-800 p-4 text-sm text-slate-300">
         Mount the phone upright on the dashboard, screen facing you, with your face in view. Sajag calibrates
         for 10 seconds while the car is still, then starts watching.
+      </div>
+
+      <div className="rounded-xl bg-slate-800 p-4 text-sm">
+        <div className="mb-2 font-semibold">How long did you sleep last night?</div>
+        <div className="flex flex-wrap gap-2">
+          {SLEEP_CHOICES.map((c) => (
+            <button
+              key={c.band}
+              className={`rounded-full px-3 py-1 ${sleep === c.band ? 'bg-emerald-500 text-slate-900' : 'bg-slate-700'}`}
+              onClick={() =>
+                props.onSettings({ ...settings, lastSleep: { band: c.band, at: new Date().toISOString() } })
+              }
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
+        <p className="mt-2 text-xs text-slate-400">
+          Optional. Short sleep makes Sajag remind you of breaks sooner (crash risk is about four times higher
+          after under 5 hours).
+        </p>
       </div>
 
       <button className="rounded-2xl bg-emerald-500 p-6 text-2xl font-bold text-slate-900" onClick={start}>
@@ -101,6 +133,21 @@ export function Home(props: {
               onChange={(e) => props.onSettings({ ...settings, eyeModel: e.target.checked })}
             />
           </label>
+          <label className="flex items-center justify-between gap-3">
+            <span>
+              AI driving check (beta)
+              <span className="block text-xs text-slate-400">
+                An on-phone model checks braking, acceleration, turns and swerves next to the g-force rules.
+                Off = rules only.
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              className="h-5 w-5"
+              checked={settings.drivingModel !== false}
+              onChange={(e) => props.onSettings({ ...settings, drivingModel: e.target.checked })}
+            />
+          </label>
           <label className="flex items-center justify-between">
             Show debug values (EAR, MAR, head pose, g-force)
             <input
@@ -133,6 +180,8 @@ export function Home(props: {
           </button>
         </div>
       </details>
+
+      <LearnedPanel />
 
       <section>
         <h2 className="mb-2 font-semibold">Recent trips</h2>

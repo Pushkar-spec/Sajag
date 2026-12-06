@@ -55,6 +55,10 @@ export type LadderAction =
   | { kind: 'remind'; level: AlertLevel }
   /** No face in the camera for a few seconds (raised by the engine, not a level change). */
   | { kind: 'face_missing'; ms: number }
+  /** Slow layer (fusion/tiredness.ts, raised by the engine): a break reminder, chime + voice only. */
+  | { kind: 'break'; level: 'soon' | 'now'; reason: 'trend' | 'time' | 'personal' }
+  /** Slow layer: a one-off spoken notice at the start of a trip (short sleep, risky hour). */
+  | { kind: 'notice'; prompt: 'sleep_short' | 'risky_hour' }
   | { kind: 'im_ok'; from: AlertLevel };
 
 export class AlertLadder {

@@ -3,6 +3,7 @@ dist
 dev-dist
 public/models/face_landmarker.task
 public/models/eye_state
+public/models/driving_events
 public/mediapipe-wasm
 public/replays
 *.local

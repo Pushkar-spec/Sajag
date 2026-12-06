@@ -3,6 +3,7 @@
  * coarse location are ever sent: these mappers are the single place that decides what leaves
  * the phone, so never add a field that could carry an image or landmarks.
  */
+import type { DriverProfile } from '../profile/driverProfile';
 import type { EventType, RiskEvent, TripSummary } from '../types';
 
 export interface ApiEvent {
@@ -51,6 +52,26 @@ export function toApiSummary(t: TripSummary) {
     counts: Object.fromEntries(Object.entries(t.counts).filter(([, n]) => (n ?? 0) > 0)),
     safety_score: clamp(t.safetyScore, 0, 100),
   };
+}
+
+/** The driver profile as the API takes it (snake_case, numbers only, no media or location). */
+export interface ApiDriverProfile {
+  trips: number;
+  driving_hours: number;
+  updated_at: string;
+  ear_open: number | null;
+  ear_closed_threshold: number | null;
+  mar_closed: number | null;
+  perclos_normal: number | null;
+  tiring_onset_min: number | null;
+  risky_hours: number[];
+  fatigue_by_hour: number[];
+  driving_min_by_hour: number[];
+  harsh_per_hour: number | null;
+  speeding_min_per_hour: number | null;
+  distraction_per_hour: number | null;
+  fatigue_per_hour: number | null;
+  safety_avg: number | null;
 }
 
 export interface SosPayload {
@@ -133,7 +154,41 @@ export class ApiClient {
   telegramContacts() {
     return this.request<{ name: string; linked_at: string }[]>('GET', '/api/v1/devices/me/telegram/contacts');
   }
+  /**
+   * Uploads the learned driver profile (numbers only). An older API without this endpoint answers
+   * 404/405; callers treat that as "not supported yet" and carry on.
+   */
+  putProfile(p: ApiDriverProfile) {
+    return this.request<{ status: string }>('PUT', '/api/v1/devices/me/profile', p);
+  }
   telegramRemoveAll() {
     return this.request('DELETE', '/api/v1/devices/me/telegram/contacts');
   }
+}
+
+const fin = (x: number | null, lo: number, hi: number) =>
+  x == null || !Number.isFinite(x) ? null : Math.min(hi, Math.max(lo, x));
+
+/** Maps the on-phone profile to the API payload, clamped to the server's bounds. */
+export function toApiProfile(p: DriverProfile, risky: number[]): ApiDriverProfile {
+  const hours24 = (a: number[], hi: number) =>
+    Array.from({ length: 24 }, (_, h) => fin(a[h] ?? 0, 0, hi) ?? 0);
+  return {
+    trips: Math.max(0, Math.min(100_000, Math.round(p.trips))),
+    driving_hours: fin(p.drivingHours, 0, 100_000) ?? 0,
+    updated_at: p.updatedAt,
+    ear_open: fin(p.earOpen, 0, 1),
+    ear_closed_threshold: fin(p.earClosedThreshold, 0, 1),
+    mar_closed: fin(p.marClosed, 0, 2),
+    perclos_normal: fin(p.perclosNormal, 0, 1),
+    tiring_onset_min: fin(p.tiringOnsetMin, 0, 1440),
+    risky_hours: risky.filter((h) => Number.isInteger(h) && h >= 0 && h < 24).slice(0, 24),
+    fatigue_by_hour: hours24(p.fatigueByHour, 100_000),
+    driving_min_by_hour: hours24(p.drivingMinByHour, 1_000_000),
+    harsh_per_hour: fin(p.harshPerHour, 0, 1000),
+    speeding_min_per_hour: fin(p.speedingMinPerHour, 0, 60),
+    distraction_per_hour: fin(p.distractionPerHour, 0, 1000),
+    fatigue_per_hour: fin(p.fatiguePerHour, 0, 1000),
+    safety_avg: fin(p.safetyAvg, 0, 100),
+  };
 }

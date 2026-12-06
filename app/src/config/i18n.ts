@@ -17,7 +17,14 @@ export type PromptKey =
   | 'face_missing'
   | 'calib_face'
   | 'calib_stop'
-  | 'calib_done';
+  | 'calib_done'
+  | 'l1_rash'
+  | 'l1_phone'
+  | 'break_soon'
+  | 'break_now'
+  | 'break_personal'
+  | 'sleep_short'
+  | 'risky_hour';
 
 export const PROMPTS: Record<'en' | 'hi', Record<PromptKey, string>> = {
   en: {
@@ -32,6 +39,14 @@ export const PROMPTS: Record<'en' | 'hi', Record<PromptKey, string>> = {
     calib_face: 'Please face the road.',
     calib_stop: 'Please stop the car to calibrate.',
     calib_done: 'Calibration done. Drive safely.',
+    l1_rash: 'Rash driving. Slow down and drive calmly.',
+    l1_phone: "Please don't use the phone while driving.",
+    break_soon: 'You are getting tired. Plan a break in the next 15 minutes.',
+    break_now: 'Time for a break. Please stop at the next safe place and rest.',
+    break_personal: 'On past trips you got tired around this time. Plan a break soon.',
+    sleep_short:
+      'You slept less than 5 hours. Your crash risk is about four times higher. Take extra breaks.',
+    risky_hour: 'You often get tired at this time of day. Stay extra alert.',
   },
   hi: {
     l1_drowsy: 'आप थके हुए लग रहे हैं। सतर्क रहें।',
@@ -45,6 +60,13 @@ export const PROMPTS: Record<'en' | 'hi', Record<PromptKey, string>> = {
     calib_face: 'कृपया सड़क की ओर देखें।',
     calib_stop: 'कैलिब्रेट करने के लिए कृपया गाड़ी रोकें।',
     calib_done: 'कैलिब्रेशन पूरा हुआ। सुरक्षित चलाएँ।',
+    l1_rash: 'लापरवाह ड्राइविंग। धीमे चलें और आराम से गाड़ी चलाएँ।',
+    l1_phone: 'गाड़ी चलाते समय फ़ोन का इस्तेमाल न करें।',
+    break_soon: 'आप थकने लगे हैं। अगले 15 मिनट में रुकने की योजना बनाइए।',
+    break_now: 'अब आराम का समय है। अगली सुरक्षित जगह पर रुककर आराम कीजिए।',
+    break_personal: 'पिछली यात्राओं में आप लगभग इसी समय थकने लगे थे। जल्द ही रुकने की योजना बनाइए।',
+    sleep_short: 'आप 5 घंटे से कम सोए हैं। दुर्घटना का खतरा लगभग चार गुना है। ज़्यादा बार आराम कीजिए।',
+    risky_hour: 'दिन के इस समय आप अक्सर थक जाते हैं। ज़्यादा सतर्क रहें।',
   },
 };
 
@@ -69,4 +91,8 @@ export const EVENT_LABELS: Record<string, string> = {
   sharp_turn: 'Sharp turn',
   swerve: 'Swerving',
   speeding: 'Speeding',
+  rash_driving: 'Rash driving',
+  phone_use: 'Phone use while moving',
+  lane_weave: 'Lane weaving',
+  break_reminder: 'Break reminder',
 };

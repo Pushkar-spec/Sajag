@@ -63,6 +63,9 @@ const TIPS: Partial<Record<EventType, string>> = {
   sharp_turn: 'Slow down before turns, not during them.',
   swerve: 'Avoid sudden lane changes; signal and check mirrors first.',
   speeding: 'Stay within the speed limit, especially near towns and schools.',
+  rash_driving: 'Several harsh moves close together read as rash driving. Leave more room and slow down.',
+  phone_use: 'Do not use the phone while moving. Pull over first, or let calls wait.',
+  lane_weave: 'Weaving in your lane is a sign of tiredness. Take a break before it turns into a microsleep.',
 };
 
 export function topReasons(counts: Partial<Record<EventType, number>>, n = 3): EventType[] {

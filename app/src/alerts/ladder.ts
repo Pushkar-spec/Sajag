@@ -9,8 +9,8 @@
  * Interpretation notes (keep docs in sync):
  * - I'm OK starts a 2-minute cooldown at the level it cleared. A safety override is never
  *   suppressed by that cooldown ("L2 alarms are never suppressed by cooldowns"), and any new
- *   drowsiness episode after the press (long blink, microsleep, yawn, nod) ends the cooldown:
- *   it only mutes the risk the driver already acknowledged.
+ *   driver episode after the press (long blink, microsleep, yawn, nod, look-away, face lost)
+ *   ends the cooldown: it only mutes the risk the driver already acknowledged.
  * - A new microsleep while already at L1 (e.g. parked, where L2 is capped) repeats the L1 cue.
  * - The forced rest suggestion after three I'm OK presses is a prompt only; it does not arm SOS.
  */
@@ -28,8 +28,8 @@ export interface LadderInput {
   override: OverrideKind | null;
   /** A new microsleep started this tick (for the "second microsleep within 10 min" rule). */
   newMicrosleep: boolean;
-  /** A new drowsiness episode (long blink, microsleep, yawn, nod) at any speed this tick. */
-  newFatigueEvent?: boolean;
+  /** A new driver episode (long blink, microsleep, yawn, nod, look-away, face lost) this tick. */
+  newDriverEvent?: boolean;
   /** A new microsleep at any speed this tick (repeats the L1 cue when L2 is not allowed). */
   newMicrosleepAnySpeed?: boolean;
   perclos: number;
@@ -46,6 +46,8 @@ export type LadderAction =
   | { kind: 'sos' }
   | { kind: 'rest' }
   | { kind: 'remind'; level: AlertLevel }
+  /** No face in the camera for a few seconds (raised by the engine, not a level change). */
+  | { kind: 'face_missing'; ms: number }
   | { kind: 'im_ok'; from: AlertLevel };
 
 export class AlertLadder {
@@ -92,7 +94,7 @@ export class AlertLadder {
     const out: LadderAction[] = [];
     const { t, R } = i;
     const parked = this.parked(i);
-    if (i.newFatigueEvent) this.cooldownUntil = {};
+    if (i.newDriverEvent) this.cooldownUntil = {};
 
     // ---- L4: countdown → SOS ----
     if (i.newMicrosleep) {
@@ -175,7 +177,7 @@ export class AlertLadder {
       out.push({ kind: 'remind', level: 1 });
     }
 
-    // ---- L2/L3 with no I'm OK for 30 s → SOS countdown ----
+    // ---- L2/L3 with no I'm OK for 15 s → SOS countdown ----
     if (this.level >= 2) {
       this.alarmSince ??= t;
       if (t - this.alarmSince >= T.L4_NO_OK_MS) this.startCountdown(t, out);

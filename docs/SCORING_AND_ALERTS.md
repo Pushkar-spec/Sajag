@@ -154,11 +154,15 @@ Examples: F = 60, D = 0 → R = 60. F = 60, D = 60 → R = 90 ("a sleepy driver 
 | **L3** Rest stop | Two L2 within 15 min, OR R ≥ 75 for 30 s, OR PERCLOS ≥ 30%, OR three L1 within 10 min, OR > 2.5 h driving with F ≥ 40 | Voice: "Take a break, rest stop in N km" with the nearest cached fuel station / rest area / dhaba from OSM; else "Please stop at the next safe place" |
 | **L4** SOS | L2/L3 active and no I'm OK within 15 s, OR three alarms (L2+) within 5 min, OR a second microsleep within 10 min | 10 s on-screen + voice countdown ("Alerting your family in 10 seconds, press I'm OK to cancel"), then SOS to linked family / fleet via backend; offline fallback is a pre-filled SMS |
 
-**I'm OK button:** clears the current alarm, logs `im_ok`, and starts a 2-minute cooldown **at that level only** (a higher level can still fire). The cooldown only mutes the risk the driver already acknowledged: **any new drowsiness episode** after the press (long blink, microsleep, yawn, nod) ends it, and the next voice prompt is spoken even within 60 s. Three I'm OK presses within 20 minutes force an L3 rest-stop suggestion.
+**I'm OK button:** clears the current alarm, logs `im_ok`, and starts a 2-minute cooldown **at that level only** (a higher level can still fire). The cooldown only mutes the risk the driver already acknowledged: **any new driver episode** after the press (long blink, microsleep, yawn, nod, look-away, face lost) ends it, and the next voice prompt is spoken even within 60 s. Three I'm OK presses within 20 minutes force an L3 rest-stop suggestion.
 
 **Hysteresis & cooldowns:** a level clears only after R stays 10 points below its trigger for 10 s. The same voice prompt does not repeat within 60 s at L1. L2 alarms are never suppressed by cooldowns.
 
 **Parked:** when speed < 5 km/h for > 30 s, camera-only alerts are capped at L1 (except in replay mode): resting in a parked car is what we want, so there is no siren. Each new microsleep at L1 still repeats the beep (and the voice, at most once a minute). To test the moving behaviour at a desk, use Settings → simulate speed.
+
+**No face in view:** separate from the scores and the ladder, so it works parked and right after I'M OK. When the camera sees no face for 2 s while moving (> 10 km/h) or 3 s otherwise, the phone gives two low beeps, says `face_missing` and shows a banner. It repeats every 15 s while the face stays missing (parked: at most 3 times, the driver may have left the car). The face must be back for 1 s before a new absence counts, so landmark flicker does not restart it. The spoken warning waits for any alert sentence in progress, and is skipped during the SOS countdown.
+
+**SOS recipients:** the SOS goes to linked family / fleet viewers through the backend (dashboard), and the SOS screen offers *Text family*, *Text emergency service* and *Call emergency service* buttons for the numbers in Settings. A web app cannot send a text or place a call without a tap; automatic texts need the backend notifier and an SMS provider. Sajag never dials 108 / 112 on its own; for demos the "emergency service" number is a teammate's phone.
 
 **Implementation notes (app/src/alerts/ladder.ts):**
 - The I'm OK cooldown suppresses agreement-based re-entry at that level for 2 minutes; a safety override still fires during the cooldown ("L2 alarms are never suppressed by cooldowns").
@@ -196,6 +200,7 @@ Pre-recorded clips, one file per key per language. Kannada and Hindi clips are r
 | `l2_alarm` | "Wake up! Press I'm OK." | "जागिए! 'मैं ठीक हूँ' दबाइए।" |
 | `l3_rest` | "Take a break. Rest stop in {n} kilometres." | "थोड़ा आराम कीजिए। {n} किलोमीटर पर रुकने की जगह है।" |
 | `l4_countdown` | "Alerting your family in 10 seconds. Press I'm OK to cancel." | "10 सेकंड में आपके परिवार को सूचना भेजी जाएगी। रद्द करने के लिए 'मैं ठीक हूँ' दबाइए।" |
+| `face_missing` | "I can't see your face. Please look at the road and check the phone camera." | "मुझे आपका चेहरा नहीं दिख रहा। कृपया सड़क की ओर देखें और फ़ोन का कैमरा जाँचें।" (to be checked by a native speaker) |
 
 Kannada column: to be written and recorded by a native speaker; do not machine-translate safety prompts without review.
 
@@ -221,4 +226,5 @@ Shown at the end of each trip with the top three reasons and one tip, and synced
 - F = 60, D = 60 gives R = 90 and L2; F = 80, D = 0 stays at L1 unless an override fires.
 - Microsleep at 50 km/h reaches L2 within 2.3 s of eye closure, with no driving events.
 - No I'm OK for 15 s at L2 starts the L4 countdown; pressing I'm OK during the countdown cancels SOS.
+- No face for 2 s while moving (3 s parked) gives one `face_missing` warning, repeated every 15 s; gaps under 2 s and one-frame flickers do not.
 - A pothole fixture (`a_up` spike, short `a_fwd` dip) does not produce `harsh_brake` when the CNN is loaded.

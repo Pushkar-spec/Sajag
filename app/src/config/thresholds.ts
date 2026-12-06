@@ -10,6 +10,9 @@
  *   now continues as a closure (HEAD_DROP_*); the eye model only votes on a near-frontal head;
  *   a closure survives brief open-eye flicker (CLOSURE_REOPEN_MS). Faster SOS: an alarm left
  *   unanswered 15 s (was 30 s), or 3 alarms in 5 min, starts the countdown.
+ * - 2026-12-06: phone test: no warning when the face left the camera. Spoken "I can't see your
+ *   face" after NO_FACE_WARN_* (2 s moving, 3 s parked); looking away or losing the face also
+ *   ends an I'M OK cooldown, like a new drowsiness episode.
  */
 
 // ---------- Calibration (§1) ----------
@@ -179,6 +182,14 @@ export const IM_OK_FORCE_REST_WINDOW_MS = 20 * 60_000;
 export const HYSTERESIS_DROP = 10;
 export const HYSTERESIS_HOLD_MS = 10_000;
 export const VOICE_REPEAT_COOLDOWN_MS = 60_000;
+/** Spoken "I can't see your face" after this long with no face (moving = above DISTRACTION_MIN_SPEED_KMH). */
+export const NO_FACE_WARN_MOVING_MS = 2000;
+export const NO_FACE_WARN_PARKED_MS = 3000;
+/** Repeat the warning while the face stays missing; parked, stop after a few (driver may have left). */
+export const NO_FACE_REPEAT_MS = 15_000;
+export const NO_FACE_PARKED_MAX_WARNINGS = 3;
+/** The face must be back this long before a new absence counts as a new one (landmark flicker). */
+export const NO_FACE_REARM_MS = 1000;
 export const PARKED_SPEED_KMH = 5;
 export const PARKED_HOLD_MS = 30_000;
 

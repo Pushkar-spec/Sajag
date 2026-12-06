@@ -77,10 +77,20 @@ export interface EngineSnapshot extends RiskState {
   distanceKm: number;
   /** Full-precision position: stays on the phone except inside an SOS. */
   position: { lat: number | null; lon: number | null };
+  /** How long the face has been out of view (0 when it is visible). */
+  noFaceMs: number;
 }
 
 const ALERT_TYPES = new Set<EventType>(['alert_raised', 'alert_cleared', 'im_ok', 'rest_suggested', 'sos']);
-const FACE_FATIGUE = new Set<EventType>(['long_blink', 'microsleep', 'yawn', 'head_nod']);
+/** New episodes of these end an I'M OK cooldown: the driver's state changed after the press. */
+const DRIVER_EVENTS = new Set<EventType>([
+  'long_blink',
+  'microsleep',
+  'yawn',
+  'head_nod',
+  'look_away',
+  'face_lost',
+]);
 const REASON_WINDOW_MS = 30_000;
 
 export class Engine {
@@ -114,8 +124,16 @@ export class Engine {
   private maxRisk = 0;
   private lastMicrosleepT: number | null = null;
   private pendingNewMicrosleep = false;
-  private pendingFatigueEvent = false;
+  private pendingDriverEvent = false;
   private pendingMicrosleepAnySpeed = false;
+  /** "I can't see your face" warning state (spoken; separate from the scores). */
+  private noFace = {
+    since: null as number | null,
+    seenSince: null as number | null,
+    lastWarn: null as number | null,
+    warnings: 0,
+  };
+  private pendingNoFaceMs: number | null = null;
   private state: RiskState;
   mode: 'full' | 'basic' = 'basic';
 
@@ -138,7 +156,7 @@ export class Engine {
     });
     for (const e of evs) {
       const isNew = !this.events.has(e.id);
-      if (isNew && FACE_FATIGUE.has(e.type)) this.pendingFatigueEvent = true;
+      if (isNew && DRIVER_EVENTS.has(e.type)) this.pendingDriverEvent = true;
       if (e.type === 'microsleep' && isNew) {
         this.lastMicrosleepT = f.t;
         this.pendingMicrosleepAnySpeed = true;
@@ -146,7 +164,42 @@ export class Engine {
       }
       this.record(e);
     }
+    this.stepNoFace(f);
     this.tick(true);
+  }
+
+  /**
+   * Spoken warning when the camera cannot see a face: 2 s while moving, 3 s when parked, then
+   * every 15 s while it stays missing (parked: at most 3 times, the driver may have left).
+   * Independent of the scores and the ladder, so it works parked and right after I'M OK.
+   */
+  private stepNoFace(f: FaceFeatures) {
+    const nf = this.noFace;
+    if (f.faceFound) {
+      nf.seenSince ??= f.t;
+      if (f.t - nf.seenSince >= T.NO_FACE_REARM_MS) {
+        nf.since = null;
+        nf.lastWarn = null;
+        nf.warnings = 0;
+      }
+      return;
+    }
+    nf.seenSince = null;
+    nf.since ??= f.t;
+    const moving = (this.speedKmh ?? 0) > T.DISTRACTION_MIN_SPEED_KMH;
+    const missingMs = f.t - nf.since;
+    if (missingMs < (moving ? T.NO_FACE_WARN_MOVING_MS : T.NO_FACE_WARN_PARKED_MS)) return;
+    if (nf.lastWarn != null && f.t - nf.lastWarn < T.NO_FACE_REPEAT_MS) return;
+    if (!moving && nf.warnings >= T.NO_FACE_PARKED_MAX_WARNINGS) return;
+    nf.lastWarn = f.t;
+    nf.warnings += 1;
+    this.pendingNoFaceMs = missingMs;
+  }
+
+  /** How long the face has been out of view right now (0 when visible or briefly back). */
+  private noFaceMs(): number {
+    const nf = this.noFace;
+    return nf.since != null && nf.seenSince == null ? this.t - nf.since : 0;
   }
 
   handleMotion(s: MotionSample) {
@@ -258,7 +311,7 @@ export class Engine {
       agree,
       override: this.override(),
       newMicrosleep: this.pendingNewMicrosleep,
-      newFatigueEvent: this.pendingFatigueEvent,
+      newDriverEvent: this.pendingDriverEvent,
       newMicrosleepAnySpeed: this.pendingMicrosleepAnySpeed,
       perclos: perclosCoverageMs(this.face) >= T.PERCLOS_MIN_COVERAGE_MS ? perclos(this.face) : 0,
       drivingMs: this.drivingMs,
@@ -266,8 +319,12 @@ export class Engine {
       replay: !!this.deps.replay,
     });
     this.pendingNewMicrosleep = false;
-    this.pendingFatigueEvent = false;
+    this.pendingDriverEvent = false;
     this.pendingMicrosleepAnySpeed = false;
+    // The no-face warning is spoken after the ladder's own cue, and not over the SOS countdown.
+    if (this.pendingNoFaceMs != null && this.ladder.level < 4)
+      actions.push({ kind: 'face_missing', ms: Math.round(this.pendingNoFaceMs) });
+    this.pendingNoFaceMs = null;
     this.riskSum += st.risk;
     this.riskSamples += 1;
     this.maxRisk = Math.max(this.maxRisk, st.risk);
@@ -397,6 +454,7 @@ export class Engine {
       forwardLearned: this.axis.forwardLearned,
       distanceKm: this.distanceM / 1000,
       position: { lat: this.lat, lon: this.lon },
+      noFaceMs: this.noFaceMs(),
     };
   }
 

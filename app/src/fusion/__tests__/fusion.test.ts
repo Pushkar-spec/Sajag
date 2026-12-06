@@ -155,7 +155,7 @@ describe('alert ladder', () => {
     l.imOk(1100);
     runLadder(l, 1200, 5000, { R: 90, F: 90, speedKmh: 0 });
     expect(l.level).toBe(0); // the acknowledged risk stays muted...
-    const acts = l.tick({ ...base, t: 5100, R: 90, F: 90, speedKmh: 0, newFatigueEvent: true });
+    const acts = l.tick({ ...base, t: 5100, R: 90, F: 90, speedKmh: 0, newDriverEvent: true });
     expect(acts.some((a) => a.kind === 'raise' && a.level === 1)).toBe(true); // ...new evidence is not
   });
 
@@ -280,6 +280,66 @@ describe('engine', () => {
     });
     expect(after.length).toBeGreaterThan(0);
     expect(Number(after[0].split(':')[0])).toBeLessThanOrEqual(22_500);
+  });
+
+  /** Runs a 15 fps face stream at a fixed speed and returns the times of face_missing actions. */
+  function noFaceRun(speedKmh: number, missing: (t: number) => boolean, endT: number) {
+    const warns: number[] = [];
+    const e = new Engine({
+      profile,
+      wallClock: noon,
+      onAction: (a, st) => {
+        if (a.kind === 'face_missing') warns.push(st.t);
+      },
+    });
+    for (let t = 0; t <= endT; t += 1000 / 15) {
+      if (t % 1000 < 60)
+        e.handleGeo({ kind: 'geo', t, lat: 12.97, lon: 77.59, speedKmh, accuracyM: 5, heading: 0 });
+      e.handleFace(missing(t) ? face(t, { faceFound: false }) : face(t));
+    }
+    return { warns, e };
+  }
+
+  it('phone test: no face for 2 s while moving gives a spoken warning, repeated every 15 s', () => {
+    const { warns, e } = noFaceRun(30, (t) => t >= 5000, 40_000);
+    expect(warns.length).toBe(3);
+    expect(warns[0]).toBeGreaterThanOrEqual(7000);
+    expect(warns[0]).toBeLessThan(7100);
+    expect(warns[1] - warns[0]).toBeGreaterThanOrEqual(15_000);
+    expect(e.snapshot().noFaceMs).toBeGreaterThan(30_000);
+  });
+
+  it('phone test: parked, the warning comes after 3 s and stops after 3 repeats', () => {
+    const { warns } = noFaceRun(0, (t) => t >= 5000, 120_000);
+    expect(warns[0]).toBeGreaterThanOrEqual(8000);
+    expect(warns[0]).toBeLessThan(8100);
+    expect(warns.length).toBe(3);
+  });
+
+  it('no warning for short gaps, and a flicker does not restart the count', () => {
+    // 1.5 s gaps: never long enough.
+    expect(noFaceRun(30, (t) => t % 5000 >= 3500, 30_000).warns).toEqual([]);
+    // Missing with one-frame flickers of a face: still one absence, warned once at ~2 s.
+    const flicker = noFaceRun(30, (t) => t >= 5000 && Math.round(t / (1000 / 15)) % 10 !== 0, 9000);
+    expect(flicker.warns.length).toBe(1);
+    expect(flicker.warns[0]).toBeLessThan(7100);
+  });
+
+  it('face back for 1 s re-arms the warning; the snapshot shows 0 while visible', () => {
+    const missing = (t: number) => (t >= 2000 && t < 5000) || (t >= 7000 && t < 10_000);
+    const { warns, e } = noFaceRun(30, missing, 11_000);
+    expect(warns.length).toBe(2);
+    expect(e.snapshot().noFaceMs).toBe(0);
+  });
+
+  it('looking away after I’M OK ends the cooldown (new evidence)', () => {
+    const l = new AlertLadder();
+    runLadder(l, 0, 1000, { R: 50, F: 50 });
+    expect(l.level).toBe(1);
+    l.imOk(1100);
+    expect(runLadder(l, 1200, 3000, { R: 50, F: 50 }).some((a) => a.kind === 'raise')).toBe(false);
+    const acts = l.tick({ ...base, t: 3100, R: 50, F: 50, newDriverEvent: true });
+    expect(acts.some((a) => a.kind === 'raise' && a.level === 1)).toBe(true);
   });
 
   it('builds a trip summary with a safety score', () => {

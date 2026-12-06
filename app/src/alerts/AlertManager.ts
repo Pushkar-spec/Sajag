@@ -79,6 +79,12 @@ export class AlertManager {
         this.beep();
         this.say(l1PromptFor(state.reasons, state.fatigue, state.driving));
         break;
+      case 'face_missing':
+        // Two low beeps, then the voice. Queued after any alert that is still being spoken.
+        this.beep(660, 150);
+        setTimeout(() => this.beep(660, 150), 220);
+        this.say('face_missing', true, false);
+        break;
       case 'rest':
         this.say('l3_rest', true);
         break;
@@ -149,8 +155,11 @@ export class AlertManager {
     if ('vibrate' in navigator) navigator.vibrate(0);
   }
 
-  /** Plays a pre-recorded clip if bundled, else browser TTS. L1 prompts do not repeat within 60 s. */
-  say(key: PromptKey, force = false) {
+  /**
+   * Plays a pre-recorded clip if bundled, else browser TTS. L1 prompts do not repeat within 60 s.
+   * `interrupt = false` waits for the current sentence instead of cutting it off.
+   */
+  say(key: PromptKey, force = false, interrupt = true) {
     if (this.muted) return;
     const now = performance.now();
     const last = this.lastSpoken.get(key);
@@ -162,28 +171,28 @@ export class AlertManager {
       const audio = new Audio(url);
       audio.onerror = () => {
         this.audioOk.set(url, false);
-        this.speak(key);
+        this.speak(key, interrupt);
       };
       audio.play().then(
         () => this.audioOk.set(url, true),
         () => {
           this.audioOk.set(url, false);
-          this.speak(key);
+          this.speak(key, interrupt);
         },
       );
       return;
     }
-    this.speak(key);
+    this.speak(key, interrupt);
   }
 
-  private speak(key: PromptKey) {
+  private speak(key: PromptKey, interrupt = true) {
     if (!('speechSynthesis' in window)) return;
     const { text, lang } = promptText(this.opts.language, key);
     const u = new SpeechSynthesisUtterance(text);
     u.lang = lang;
     u.rate = 1;
     u.volume = 1;
-    speechSynthesis.cancel();
+    if (interrupt) speechSynthesis.cancel();
     speechSynthesis.speak(u);
   }
 

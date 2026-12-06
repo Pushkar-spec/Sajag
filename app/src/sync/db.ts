@@ -14,6 +14,11 @@ export interface Settings {
   language: Language;
   driverName: string;
   emergencyContact: string;
+  /**
+   * Ambulance / emergency service number for the SOS (optional). Sajag never calls or texts it
+   * on its own: the driver or the backend notifier does. Demo: a teammate's number, never 108.
+   */
+  emergencyService?: string;
   simulatedSpeedKmh: number | null;
   showDebug: boolean;
   /** AI eye check: eye-state model as a second opinion on eye closure (missing = on). */

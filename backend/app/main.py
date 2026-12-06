@@ -10,13 +10,15 @@ from . import __version__
 from .config import get_settings
 from .db import Database
 from .models import Health
-from .routers import dashboard, phone
+from .routers import dashboard, phone, telegram
+from .services.telegram import from_env as telegram_from_env
 
 
 def create_app(database_url: str | None = None) -> FastAPI:
     settings = get_settings()
     app = FastAPI(title="Sajag API", version=__version__)
     app.state.db = Database(database_url or settings.database_url)
+    app.state.telegram = telegram_from_env()  # None unless TELEGRAM_BOT_TOKEN is set
     try:
         app.state.db.create_all()  # Alembic migrations once the schema leaves prototyping
     except Exception as exc:  # keep serving so /healthz can report the database as down
@@ -30,6 +32,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
     )
     app.include_router(phone.router)
     app.include_router(dashboard.router)
+    app.include_router(telegram.router)
 
     @app.get("/healthz", response_model=Health, tags=["health"])
     def healthz() -> Health:

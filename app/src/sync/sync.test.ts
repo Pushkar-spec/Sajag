@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { RiskEvent, TripSummary } from '../types';
 import { ApiClient, toApiEvent, type SosPayload } from './api';
 import { SyncWorker, type SyncStore } from './SyncWorker';
+import { telegram } from './cloud';
+import type { Settings } from './db';
 
 const ev = (id: string, o: Partial<RiskEvent & { updatedAt: number }> = {}) => ({
   id,
@@ -116,5 +118,40 @@ describe('SyncWorker', () => {
     expect(w.delayMs).toBe(60_000);
     expect(store.events.get('e')!.sent).toBe(false);
     expect(w.lastError).toMatch(/503/);
+  });
+});
+
+describe('telegram SOS alerts', () => {
+  const s = {
+    consentAt: '',
+    language: 'en',
+    driverName: 'Ravi',
+    emergencyContact: '',
+    simulatedSpeedKmh: null,
+    showDebug: false,
+    backendUrl: 'https://api.example',
+    deviceId: 'd',
+    deviceKey: 'k',
+  } as Settings;
+
+  it('asks the server for an invite link with the device key', async () => {
+    const calls: [string, RequestInit][] = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      calls.push([url, init]);
+      return new Response(
+        JSON.stringify({ url: 'https://t.me/SajagSosBot?start=abc', bot: 'SajagSosBot', expires_at: '' }),
+      );
+    });
+    const r = await telegram.invite(s);
+    expect(r.url).toBe('https://t.me/SajagSosBot?start=abc');
+    expect(calls[0][0]).toBe('https://api.example/api/v1/devices/me/telegram/invite');
+    expect((calls[0][1].headers as Record<string, string>)['X-Device-Key']).toBe('k');
+    vi.unstubAllGlobals();
+  });
+
+  it('explains a server without a bot', async () => {
+    vi.stubGlobal('fetch', async () => new Response('{}', { status: 503 }));
+    await expect(telegram.invite(s)).rejects.toThrow('not set up on the server');
+    vi.unstubAllGlobals();
   });
 });

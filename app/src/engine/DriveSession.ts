@@ -13,6 +13,7 @@ import {
   progress,
 } from '../calibration/calibrator';
 import { AlertManager } from '../alerts/AlertManager';
+import { EyeStateModel, type EyeModelStatus } from '../pipeline/face/EyeStateModel';
 import { FaceTracker } from '../pipeline/face/FaceTracker';
 import { SpeedLimitService } from '../pipeline/speed/speedLimit';
 import { SampleBus, type SignalSource } from '../sources/SampleBus';
@@ -36,6 +37,13 @@ export interface SessionView {
   sos: RiskState | null;
   recording: boolean;
   motionSeen: boolean;
+  /** Eye-state model: 'off' when disabled in Settings; threshold is set by calibration. */
+  eyeModel: {
+    status: EyeModelStatus | 'off';
+    threshold: number | null;
+    latencyMs: number;
+    backend: string | null;
+  };
 }
 
 export interface DriveSessionOptions {
@@ -44,6 +52,8 @@ export interface DriveSessionOptions {
   onView: (v: SessionView) => void;
   onSos?: (state: RiskState, tripId: string, pos: { lat: number | null; lon: number | null }) => void;
   onTripEnd?: () => void;
+  /** Load the eye-state model as a second opinion on eye closure (default true). */
+  eyeModel?: boolean;
 }
 
 export class DriveSession {
@@ -55,6 +65,7 @@ export class DriveSession {
   /** Evaluation report of the last finished trip (replay mode uses it for E2/E3). */
   report: ReturnType<Engine['evalReport']> | null = null;
   private engine: Engine | null = null;
+  private eyeModel: EyeStateModel | null = null;
   private calib = createCalibrationBuffer();
   private unsub: (() => void) | null = null;
   private wakeLock: WakeLockSentinel | null = null;
@@ -78,6 +89,7 @@ export class DriveSession {
     sos: null,
     recording: false,
     motionSeen: false,
+    eyeModel: { status: 'off', threshold: null, latencyMs: 0, backend: null },
   };
 
   constructor(private readonly opts: DriveSessionOptions) {
@@ -103,6 +115,17 @@ export class DriveSession {
   async start() {
     this.alerts.unlock();
     try {
+      // The eye model loads in the background: the trip never waits for it, and if it is not
+      // ready before calibration ends it stays off for this trip (rules only).
+      if (this.opts.eyeModel !== false) {
+        const m = new EyeStateModel();
+        this.eyeModel = m;
+        void m.load().then(() => {
+          // Only useful if it can join this trip's calibration; otherwise save the battery.
+          const early = this.view.phase === 'loading' || this.view.phase === 'calibrating';
+          if (m.status === 'ready' && this.eyeModel === m && early) this.tracker.eyeModel = m;
+        });
+      }
       await this.tracker.init();
       this.unsub = this.bus.subscribe((s) => this.onSample(s));
       // Replay wall clock: map session time 0 to "now" so night factor etc. follow the clock.
@@ -180,7 +203,13 @@ export class DriveSession {
     this.alerts.say('calib_done', true);
     if (!this.replay) void saveCalibration(r.profile);
     this.startEngine(r.profile);
-    this.update({ phase: 'driving', calibProgress: 1, calibHint: null, calibWarnings: r.warnings });
+    this.update({
+      phase: 'driving',
+      calibProgress: 1,
+      calibHint: null,
+      calibWarnings: r.warnings,
+      eyeModel: { ...this.eyeModelView(), threshold: r.profile.eyeModelThreshold ?? null },
+    });
   }
 
   private startEngine(profile: CalibrationProfile) {
@@ -197,11 +226,22 @@ export class DriveSession {
     });
   }
 
+  private eyeModelView(): SessionView['eyeModel'] {
+    const m = this.eyeModel;
+    return {
+      status: m?.status ?? 'off',
+      threshold: this.view.eyeModel.threshold,
+      latencyMs: Math.round(m?.latencyMs ?? 0),
+      backend: m?.backend ?? null,
+    };
+  }
+
   private publishSnapshot() {
     this.update({
       snapshot: this.engine?.snapshot() ?? null,
       fps: this.tracker.fps,
       recording: this.recorder.active,
+      eyeModel: this.eyeModelView(),
     });
   }
 
@@ -232,6 +272,9 @@ export class DriveSession {
     this.opts.source.stop();
     this.alerts.dispose();
     this.tracker.close();
+    this.tracker.eyeModel = null;
+    this.eyeModel?.dispose();
+    this.eyeModel = null;
     document.removeEventListener('visibilitychange', this.onVisibility);
     await this.wakeLock?.release().catch(() => undefined);
     let summary: TripSummary | null = null;

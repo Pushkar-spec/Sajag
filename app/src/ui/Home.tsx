@@ -83,6 +83,20 @@ export function Home(props: {
               <option value="80">80 km/h</option>
             </select>
           </label>
+          <label className="flex items-center justify-between gap-3">
+            <span>
+              AI eye check (beta)
+              <span className="block text-xs text-slate-400">
+                An on-phone model double-checks eye closures to cut false alarms. Off = rules only.
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              className="h-5 w-5"
+              checked={settings.eyeModel !== false}
+              onChange={(e) => props.onSettings({ ...settings, eyeModel: e.target.checked })}
+            />
+          </label>
           <label className="flex items-center justify-between">
             Show debug values (EAR, MAR, head pose, g-force)
             <input

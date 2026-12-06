@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { FaceFeatures } from '../types';
-import { addFrame, addMotion, addSpeed, createCalibrationBuffer, finishCalibration } from './calibrator';
+import {
+  addFrame,
+  addMotion,
+  addSpeed,
+  createCalibrationBuffer,
+  finishCalibration,
+  personalEyeThreshold,
+} from './calibrator';
 
 const f = (t: number, o: Partial<FaceFeatures> = {}): FaceFeatures => ({
   t,
@@ -52,5 +59,36 @@ describe('calibration', () => {
       addSpeed(b, 15);
     }
     expect(finishCalibration(b)).toMatchObject({ ok: false, quality: 'moving' });
+  });
+
+  describe('eye-state model threshold', () => {
+    const ps = (n: number, hi: number) => Array.from({ length: n }, (_, i) => (hi * i) / (n - 1));
+    it('is max(base, 95th percentile of open-eye p_closed + 0.05)', () => {
+      expect(personalEyeThreshold(ps(100, 0.2))).toBe(0.545); // low scores: the base threshold
+      expect(personalEyeThreshold(ps(101, 0.8))).toBeCloseTo(0.81, 3); // 0.76 + 0.05
+    });
+    it('switches the model off when it misreads open eyes or has too few outputs', () => {
+      expect(personalEyeThreshold(ps(100, 1))).toBeNull();
+      expect(personalEyeThreshold(ps(10, 0.1))).toBeNull();
+    });
+    it('lands in the profile, with a warning when the model is switched off', () => {
+      const run = (p: number) => {
+        const b = createCalibrationBuffer();
+        for (let t = 0; t < 10_000; t += 66) addFrame(b, f(t, { pEyesClosed: p }));
+        return finishCalibration(b, new Date(), { ignoreMotionGates: true });
+      };
+      const good = run(0.1);
+      expect(good.ok && good.profile.eyeModelThreshold).toBeCloseTo(0.545, 3);
+      expect(good.ok && good.warnings.some((w) => w.includes('AI eye check'))).toBe(false);
+      const bad = run(0.97);
+      expect(bad.ok && bad.profile.eyeModelThreshold).toBeNull();
+      expect(bad.ok && bad.warnings.some((w) => w.includes('AI eye check'))).toBe(true);
+    });
+    it('is null without model outputs (model off or not loaded)', () => {
+      const b = createCalibrationBuffer();
+      for (let t = 0; t < 10_000; t += 66) addFrame(b, f(t));
+      const r = finishCalibration(b, new Date(), { ignoreMotionGates: true });
+      expect(r.ok && r.profile.eyeModelThreshold).toBeNull();
+    });
   });
 });

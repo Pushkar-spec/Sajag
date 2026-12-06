@@ -17,6 +17,7 @@ Runs after the phone is mounted, with the car still and the driver looking at th
 | `marClosed` | Median MAR | Yawn threshold |
 | `neutralYaw`, `neutralPitch` | Median head pose | Look-away and nod detection |
 | `gravityPhone` | Mean of `accelerationIncludingGravity`, normalised | Axis fix (up axis) |
+| `eyeModelThreshold` | `max(0.545, 95th percentile of p_closed + 0.05)`; null (model off) if above 0.95 or < 20 model outputs | Eye-state model's personal threshold |
 
 **Quality gates:** face found in ≥ 70% of frames, speed < 2 km/h, accelerometer variance low. Otherwise retry with a voice hint ("Please face the road", "Please stop the car to calibrate"). The forward axis is learned automatically on the first clear acceleration from a stop.
 
@@ -43,7 +44,12 @@ MAR = mean(|82 − 87|, |13 − 14|, |312 − 317|) / |78 − 308|
 
 **Eye closed** for a frame:
 - Rules only: `EAR < earClosedThreshold`
-- With model: `0.5 · [EAR < threshold] + 0.5 · p_closed ≥ 0.5`
+- With the eye-state model (calibrated for this driver): the rule decides, the model can only
+  veto a borderline closure.
+  - `EAR ≥ earClosedThreshold` → open (the model never adds a closure).
+  - `EAR < 0.75 × earClosedThreshold` → closed (a clear closure stands, so a model miss can
+    never hide a microsleep).
+  - otherwise (squint, smile, glance down) → closed only if `p_closed ≥ eyeModelThreshold`.
 
 ---
 

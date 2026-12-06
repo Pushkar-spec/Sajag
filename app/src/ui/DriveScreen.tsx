@@ -49,6 +49,7 @@ export function DriveScreen({
         void sendSos(settings, tripId, state, pos).then(setSosNotified);
       },
       onTripEnd: () => syncNow(),
+      eyeModel: settings.eyeModel !== false,
     });
     session.current = s;
     void s.start();
@@ -315,6 +316,12 @@ function DebugPanel({ view }: { view: SessionView }) {
       <span>agree {s?.agree ? 'yes' : 'no'}</span>
       <span>axis {s?.forwardLearned ? 'learned' : 'default'}</span>
       <span>{n(s?.distanceKm)} km</span>
+      <span>p_closed {n(f?.pEyesClosed ?? undefined)}</span>
+      <span className="col-span-2">
+        eye AI {view.eyeModel.status}
+        {view.eyeModel.threshold != null ? ` ≥${view.eyeModel.threshold.toFixed(2)}` : ' (rules only)'}
+        {view.eyeModel.latencyMs ? ` ${view.eyeModel.latencyMs} ms` : ''}
+      </span>
     </div>
   );
 }

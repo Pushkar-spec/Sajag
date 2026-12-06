@@ -40,6 +40,11 @@ export interface CalibrationProfile {
   neutralPitchDeg: number;
   gravityPhone: Vec3;
   forwardPhone: Vec3 | null;
+  /**
+   * Personal p_closed threshold of the eye-state model, set from the calibration's open eyes.
+   * null or missing: the model is off for this profile and eye closure uses EAR alone.
+   */
+  eyeModelThreshold?: number | null;
   quality: 'good' | 'low_light' | 'no_face' | 'moving';
 }
 

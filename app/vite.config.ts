@@ -23,8 +23,13 @@ export default defineConfig({
         icons: [{ src: 'icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }],
       },
       workbox: {
-        // Precache the face model and WASM runtime too, so the app works offline after one visit.
-        globPatterns: ['**/*.{js,css,html,svg,mp3,wav,task}', 'mediapipe-wasm/vision_wasm_internal.wasm'],
+        // Precache the face and eye models and the WASM runtime too, so the app works offline
+        // after one visit.
+        globPatterns: [
+          '**/*.{js,css,html,svg,mp3,wav,task}',
+          'mediapipe-wasm/vision_wasm_internal.wasm',
+          'models/eye_state/*.{json,bin}',
+        ],
         globIgnores: ['**/vision_wasm_module_internal.*'],
         maximumFileSizeToCacheInBytes: 20 * 1024 * 1024,
         runtimeCaching: [
@@ -38,6 +43,10 @@ export default defineConfig({
       },
     }),
   ],
+  build: {
+    // TensorFlow.js (~810 kB) is its own lazily loaded chunk (pipeline/face/tfjsRuntime.ts).
+    chunkSizeWarningLimit: 900,
+  },
   test: {
     environment: 'node',
     include: ['src/**/*.test.ts'],

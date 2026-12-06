@@ -5,6 +5,7 @@
  *
  * Change log (record every tuning change with the reason):
  * - 2026-12-05: initial defaults from SCORING_AND_ALERTS.md.
+ * - 2026-12-06: eye-state model (run 2) added as a second opinion on borderline eye closures.
  */
 
 // ---------- Calibration (§1) ----------
@@ -39,6 +40,22 @@ export const LOOK_AWAY_HOLD_MS = 2000;
 export const FACE_LOST_HOLD_MS = 2000;
 export const DISTRACTION_MIN_SPEED_KMH = 10;
 export const EPISODE_COUNT_WINDOW_MS = 5 * 60_000;
+
+// ---------- Eye-state model (§3, docs/MODELS_AND_TRAINING.md §2) ----------
+/** Operating point of the shipped model (ml/artifacts/models/manifest.json, 5 % false alarms on val). */
+export const EYE_MODEL_BASE_THRESHOLD = 0.545;
+/** Personal threshold = max(base, this quantile of p_closed on the calibration's open eyes + margin). */
+export const EYE_MODEL_CALIB_QUANTILE = 0.95;
+export const EYE_MODEL_CALIB_MARGIN = 0.05;
+/** Above this personal threshold the model misreads this driver's open eyes: it is switched off. */
+export const EYE_MODEL_MAX_THRESHOLD = 0.95;
+export const EYE_MODEL_MIN_CALIB_FRAMES = 20;
+/** EAR below this fraction of the closed threshold is a clear closure: the model cannot veto it. */
+export const EYE_MODEL_CLEAR_CLOSURE_RATIO = 0.75;
+/** Run the model at most this often (10 Hz); frames in between reuse the last value. */
+export const EYE_MODEL_INTERVAL_MS = 100;
+/** Average inference time above this switches the model off for the trip (slow phone). */
+export const EYE_MODEL_MAX_LATENCY_MS = 80;
 /**
  * Sign applied to the pitch extracted from MediaPipe's facial transformation matrix so that
  * looking DOWN is negative. Verify on the first real device test (Go/No-Go gate).

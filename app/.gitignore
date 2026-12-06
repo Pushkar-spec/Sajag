@@ -2,6 +2,8 @@ node_modules
 dist
 dev-dist
 public/models/face_landmarker.task
+public/models/eye_state
 public/mediapipe-wasm
 public/replays
 *.local
+*.tsbuildinfo

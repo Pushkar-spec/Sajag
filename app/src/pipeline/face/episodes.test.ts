@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DetectorEvent, FaceFeatures } from '../../types';
-import { createFaceState, perclos, stepFace } from './episodes';
+import { createFaceState, isEyeClosed, perclos, stepFace } from './episodes';
 
 const profile = { earClosedThreshold: 0.2, marClosed: 0.1, neutralYawDeg: 0, neutralPitchDeg: 0 };
 let n = 0;
@@ -80,5 +80,31 @@ describe('face episodes', () => {
   it('face_lost fires after 2 s without a face while moving', () => {
     const { events } = run(5000, (t) => (t >= 1000 && t < 4000 ? { faceFound: false } : {}));
     expect(finals(events, 'face_lost')).toHaveLength(1);
+  });
+
+  describe('eye-state model as a second opinion', () => {
+    const thr = 0.2;
+    it('without a calibrated model, EAR decides alone', () => {
+      expect(isEyeClosed(frame(0, { ear: 0.18, pEyesClosed: 0.01 }), thr, null)).toBe(true);
+      expect(isEyeClosed(frame(0, { ear: 0.3, pEyesClosed: 0.99 }), thr, null)).toBe(false);
+    });
+    it('vetoes a borderline closure (squint, smile) when the model sees open eyes', () => {
+      expect(isEyeClosed(frame(0, { ear: 0.18, pEyesClosed: 0.1 }), thr, 0.6)).toBe(false);
+      expect(isEyeClosed(frame(0, { ear: 0.18, pEyesClosed: 0.7 }), thr, 0.6)).toBe(true);
+    });
+    it('never vetoes a clear closure, and never adds one the rule did not see', () => {
+      expect(isEyeClosed(frame(0, { ear: 0.1, pEyesClosed: 0.0 }), thr, 0.6)).toBe(true);
+      expect(isEyeClosed(frame(0, { ear: 0.3, pEyesClosed: 1.0 }), thr, 0.6)).toBe(false);
+    });
+    it('a squint the model calls open does not become a long blink', () => {
+      const s = createFaceState();
+      const p = { ...profile, eyeModelThreshold: 0.6 };
+      const evs: DetectorEvent[] = [];
+      for (let t = 0; t <= 4000; t += 1000 / 30) {
+        const o = t >= 1000 && t < 2800 ? { ear: 0.18, pEyesClosed: 0.05 } : {};
+        evs.push(...stepFace(s, frame(t, o), { speedKmh: 50, profile: p, newId: () => `id-${++n}` }));
+      }
+      expect(finals(evs, 'long_blink')).toHaveLength(0);
+    });
   });
 });

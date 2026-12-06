@@ -12,7 +12,10 @@ import type { CalibrationProfile, DetectorEvent, FaceFeatures } from '../../type
 
 export interface FaceContext {
   speedKmh: number | null;
-  profile: Pick<CalibrationProfile, 'earClosedThreshold' | 'marClosed' | 'neutralYawDeg' | 'neutralPitchDeg'>;
+  profile: Pick<
+    CalibrationProfile,
+    'earClosedThreshold' | 'marClosed' | 'neutralYawDeg' | 'neutralPitchDeg' | 'eyeModelThreshold'
+  >;
   newId?: () => string;
 }
 
@@ -60,10 +63,21 @@ export function createFaceState(): FaceState {
   };
 }
 
-export function isEyeClosed(f: FaceFeatures, threshold: number): boolean {
+/**
+ * Eye closure: the EAR rule decides; the eye-state model (when calibrated for this driver) is a
+ * second opinion that can only veto a borderline closure such as a squint, a smile or a glance
+ * at the dashboard. A clear closure (EAR far below the threshold) stands whatever the model
+ * says, so a model miss can never hide a microsleep.
+ */
+export function isEyeClosed(
+  f: FaceFeatures,
+  threshold: number,
+  modelThreshold: number | null = null,
+): boolean {
   const ruleClosed = f.ear < threshold;
-  if (f.pEyesClosed == null) return ruleClosed;
-  return 0.5 * (ruleClosed ? 1 : 0) + 0.5 * f.pEyesClosed >= 0.5;
+  if (!ruleClosed || f.pEyesClosed == null || modelThreshold == null) return ruleClosed;
+  if (f.ear < T.EYE_MODEL_CLEAR_CLOSURE_RATIO * threshold) return true;
+  return f.pEyesClosed >= modelThreshold;
 }
 
 function pushPerclos(s: FaceState, t: number, closed: boolean) {
@@ -161,7 +175,7 @@ export function stepFace(s: FaceState, f: FaceFeatures, ctx: FaceContext): Detec
   }
 
   // ---- Eye closure: long blink / microsleep + PERCLOS ----
-  const closed = isEyeClosed(f, ctx.profile.earClosedThreshold);
+  const closed = isEyeClosed(f, ctx.profile.earClosedThreshold, ctx.profile.eyeModelThreshold ?? null);
   pushPerclos(s, t, closed);
   if (closed) {
     if (!s.closure) s.closure = { id: newId(), start: t, peak: 0, emitted: false };

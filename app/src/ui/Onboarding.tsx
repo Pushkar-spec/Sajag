@@ -93,6 +93,7 @@ export function Onboarding({ initial, onDone }: { initial: Settings | null; onDo
             emergencyContact: contact.trim(),
             simulatedSpeedKmh: initial?.simulatedSpeedKmh ?? null,
             showDebug: initial?.showDebug ?? false,
+            eyeModel: initial?.eyeModel,
             backendUrl: initial?.backendUrl ?? null,
             deviceId: initial?.deviceId ?? null,
             deviceKey: initial?.deviceKey ?? null,

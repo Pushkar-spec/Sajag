@@ -125,7 +125,9 @@ const probs = model.predict(tf.tensor(window, [1, 100, 6])) as tf.Tensor; // cla
   `driving_events/fixtures/preprocess_golden.json`). `DeviceMotionEvent.rotationRate` is
   `(alpha, beta, gamma)` = rates about the phone's `(z, x, y)`: reorder to `(x, y, z)` first.
 - Eye / yawn: crop with `crop_spec.json`, feed 0–255 greyscale replicated to 3 channels; compare
-  with `threshold` in `manifest.json`.
+  with `threshold` in `manifest.json`. The eye-state model is wired in: crops in
+  `app/src/pipeline/face/eyeCrop.ts`, inference in `EyeStateModel.ts` (copied to
+  `app/public/models/eye_state/` by `npm install`), fusion in `episodes.ts` `isEyeClosed`.
 - Each model folder has `golden.json` (10 inputs → expected outputs, tolerance 1e-3) for vitest.
 - Keep the rules as the fallback when a model fails to load or the face confidence is low.
 

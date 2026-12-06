@@ -17,9 +17,10 @@ Team Sajag · Grand Finale: 12 Dec 2026
 
 | Module | Sees | Detects |
 | :--- | :--- | :--- |
-| **1 · Fatigue & distraction** | Front camera | Long blinks (PERCLOS), micro-sleeps, yawns, head nods, looking away or at the phone |
-| **2 · Risky driving** | Accelerometer, gyroscope, GPS | Harsh braking (< −0.4 g), rapid acceleration (> +0.3 g), sharp turns and swerves (> 0.4 g), speeding vs the OpenStreetMap limit |
-| **3 · Risk score & alerts** | Both | One **0–100 Driver Risk Score** that escalates: soft beep → loud alarm + vibration → rest-stop suggestion → SOS to family / fleet. Voice in **Hindi, Kannada and English**, a big **I'M OK** button, and a **10-second personal calibration**. |
+| **1 · Fatigue & distraction** | Front camera, motion sensors | Long blinks (PERCLOS), micro-sleeps, yawns, head nods, looking away, phone use while moving, lane weaving, and a 0–100 **tiredness trend** over the trip |
+| **2 · Risky driving** | Accelerometer, gyroscope, GPS | Harsh braking (< −0.4 g), rapid acceleration (> +0.3 g), sharp turns and swerves (> 0.4 g), speeding vs the OpenStreetMap limit, **rash driving** (several harsh moves close together); an on-phone **1D-CNN** works next to the g-force rules |
+| **3 · Risk score & alerts** | Both | One **0–100 Driver Risk Score** that escalates: soft beep → loud alarm + vibration → rest-stop suggestion → SOS to family / fleet. Voice in **Hindi, Kannada and English**, a big **I'M OK** button, and a **10-second personal calibration**. Preventive: pre-trip **sleep check** and **break reminders** |
+| **Per-driver learning** | Past trips (numbers only) | Learns each driver's normal eye levels, when they usually tire, their risky hours and habits; personal reminders and "compared with your usual" after each trip; fleet / family **driver profile** with coaching |
 
 **Why it is different:** a sleepy driver who is also swerving is an emergency, not two separate beeps. Sajag scores both together, and high alarms need both signals to agree, which cuts false alarms (with a narrow override for micro-sleeps at speed).
 
@@ -108,6 +109,7 @@ Open the app → **Replay** → pick a sample session from `replays/` (for examp
 | [`docs/SPECIFICATION.md`](docs/SPECIFICATION.md) | Data models, REST API, database and on-device schemas, replay format |
 | [`docs/MODELS_AND_TRAINING.md`](docs/MODELS_AND_TRAINING.md) | Datasets, model design, training, quantised export, model cards |
 | [`docs/SCORING_AND_ALERTS.md`](docs/SCORING_AND_ALERTS.md) | EAR / PERCLOS / MAR / head pose, driving rules, risk score, alert ladder |
+| [`docs/REQUIREMENTS_ALIGNMENT.md`](docs/REQUIREMENTS_ALIGNMENT.md) | Each problem-statement requirement → what Sajag does, where in the code, how to check |
 | [`docs/DEMO_AND_EVALUATION.md`](docs/DEMO_AND_EVALUATION.md) | Safe testing, replay mode, scenario library, evaluation tables, pitch script |
 | [`docs/ROADMAP_AND_TASKS.md`](docs/ROADMAP_AND_TASKS.md) | Day-by-day plan, workstreams, feature-cut hierarchy |
 

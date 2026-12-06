@@ -96,6 +96,8 @@ distraction = 0 if no look_away / face_lost
 
 F = max(fatigue, distraction)
 F = max(F, 90) for 30 s after a microsleep
+F = max(F, 40 · min(1, lane_weaves_5min / 2))     # lane weaving is a fatigue sign (motion only)
+F = max(F, 50) for 30 s after phone use while moving (Sajag left for 3 s – 5 min at ≥ 10 km/h)
 ```
 
 ---
@@ -112,7 +114,13 @@ Vehicle-frame acceleration in g after the axis fix and a 5 Hz low-pass filter. E
 | `swerve` | `|a_lat| > 0.4 g` with a sign flip within 2 s | 30 × s | Splits turn vs swerve |
 | `speeding` | GPS speed > OSM limit × 1.10 for ≥ 5 s | 10 per 10% over, refreshed each 5 s | None |
 
-`s = min(2, |peak| / threshold)` is the severity scale. When the CNN is loaded, a rule event is kept only if the CNN's top class for that window is not `normal` with probability > 0.8.
+`s = min(2, |peak| / threshold)` is the severity scale.
+
+**CNN next to the rules** (`pipeline/motion/modelEvents.ts`): the 1D-CNN classifies a 2 s window every second while moving ≥ 10 km/h. A window counts when its top class is an event with p ≥ 0.8 and its peak is at least 60 % of that event's rule threshold. Rule events always count (the rules are the fallback). A rule event of the same kind within ±2 s of a model event is marked as confirmed by both; a model event with no rule event becomes a model-only event worth 60 % of the rule's points. A missing, failed or slow model (> 60 ms per window) leaves the rules alone.
+
+| Pattern | Rule | Points |
+| :--- | :--- | :--- |
+| `rash_driving` | ≥ 3 harsh events (brake, accel, turn, swerve) within 2 min, or ≥ 2 while speeding, or a swerve while speeding; 2 min cooldown | 30 |
 
 ```
 D(t) = min(100, Σ points_i · 0.5^((t − t_i) / 60 s))     # half-life 60 s
@@ -218,6 +226,25 @@ safety_score = clamp(100 − penalty_per_hour, 0, 100)
 ```
 
 Shown at the end of each trip with the top three reasons and one tip, and synced as part of `TripSummary`.
+
+---
+
+## 9a. Slow Layer: Tiredness Trend and Break Reminders
+
+The fast ladder above reacts in seconds. The slow layer (`fusion/tiredness.ts`) tracks how tired the driver is getting over the trip and gives preventive reminders. It never sounds the siren and pauses while a level-2+ alarm is active.
+
+```
+T = min(100, signs + break_time + body_clock + sleep + perclos_excess)
+signs          = Σ fading points of fatigue signs in the last 30 min, max 40
+                 (microsleep 15, head nod 8, lane weave 6, long blink 4, yawn 4)
+break_time     = 0 under 1 h of driving since the last break, 15 at 2 h, 30 at 3 h
+body_clock     = 20 at 02–06, 10 at 22–02, 10 at 14–16 (local time)
+sleep          = 35 (< 4 h), 25 (4–5 h), 12 (5–6 h), 5 (6–7 h), 0 (≥ 7 h or not answered)
+perclos_excess = up to 20 for 5-min PERCLOS above the driver's learned normal
+labels: fresh < 35 ≤ tiring < 60 ≤ tired
+```
+
+Reminders: a break every 2 h of driving (90 min at night or after < 6 h of sleep); "plan a break in 15 min" at T ≥ 35 and "stop at the next safe place" at T ≥ 60; repeat every 20 min; a 10 min stop counts as a break. A personal reminder comes 10 min before the driver's learned tiring onset. Full mapping to the problem statement: `docs/REQUIREMENTS_ALIGNMENT.md`.
 
 ---
 

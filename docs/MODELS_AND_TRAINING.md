@@ -149,6 +149,12 @@ Export checklist (scripted in `ml/export/package.py`):
   smile, glance at the dashboard) but never a clear one, and never adds a closure the rule did
   not see (`SCORING_AND_ALERTS.md` §2). Any load failure, a slow phone, or the switch in
   Settings leaves the app on rules alone. Report: `ml/reports/eye_state_2026-12-06.json`.
+- **Driving 1D-CNN: wired next to the rules** (7 Dec, "AI driving check" in Settings, on by
+  default). It runs on 2 s windows while moving, can confirm a rule event or add a moderate
+  event the rules miss (p ≥ 0.8 and at least 60 % of the rule's g threshold, worth 60 % of the
+  points), and never removes a rule event. Golden outputs and the preprocessing fixture are
+  checked in `app/src/pipeline/motion/drivingModel.golden.test.ts`. Its 0.73 macro-F1 is under
+  the 0.80 target, which is why the rules stay in charge (`SCORING_AND_ALERTS.md` §5).
 - **Yawn: not shipped.** F1 0.77 is under the 0.85 target, and its labels come from the MAR
   rule, so it would only imitate the rule the app already runs. Report:
   `ml/reports/yawn_2026-12-06.json`.

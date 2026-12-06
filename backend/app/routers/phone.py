@@ -9,11 +9,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..auth import current_device, get_session, hash_secret, new_secret
-from ..db import Device, Event, Link, Sos, Trip, Viewer, utcnow
+from ..db import Device, DriverProfile, Event, Link, Sos, Trip, Viewer, utcnow
 from ..models import (
     BatchResult,
     DeviceRegister,
     DeviceRegistered,
+    DriverProfileIn,
     EventBatch,
     LinkIn,
     SosDelivered,
@@ -75,6 +76,21 @@ def erase(dev: Device = Depends(current_device), s: Session = Depends(get_sessio
     s.delete(dev)
     s.commit()
     return StatusOut(status="deleted")
+
+
+@router.put("/devices/me/profile", response_model=StatusOut)
+def put_profile(
+    body: DriverProfileIn, dev: Device = Depends(current_device), s: Session = Depends(get_session)
+) -> StatusOut:
+    """Stores what the phone learned about its driver (numbers only; replaces the last upload)."""
+    row = s.get(DriverProfile, dev.id)
+    if row is None:
+        row = DriverProfile(device_id=dev.id, profile_json="{}")
+        s.add(row)
+    row.profile_json = body.model_dump_json()
+    row.updated_at = utcnow()
+    s.commit()
+    return StatusOut(status="saved")
 
 
 def _own_trip(s: Session, dev: Device, trip_id: UUID, create_at=None) -> Trip:

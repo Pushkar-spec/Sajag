@@ -140,7 +140,8 @@ export function learnFromTrip(p: DriverProfile, trip: TripLearning, now = new Da
 
 /**
  * Hours of the day (0–23) in which this driver tires at twice the rate of the rest of their
- * driving or more (with at least PROFILE_RISKY_MIN_DRIVING_MIN of history in that hour).
+ * driving or more (with at least PROFILE_RISKY_MIN_DRIVING_MIN of history in that hour and in
+ * the rest of the day, so there is something to compare with).
  */
 export function riskyHours(p: DriverProfile): number[] {
   const totalMin = p.drivingMinByHour.reduce((a, b) => a + b, 0);
@@ -152,7 +153,8 @@ export function riskyHours(p: DriverProfile): number[] {
     if (min < T.PROFILE_RISKY_MIN_DRIVING_MIN || signs < 2) return;
     const rate = signs / (min / 60);
     const restMin = totalMin - min;
-    const restRate = restMin > 0 ? (totalSigns - signs) / (restMin / 60) : 0;
+    if (restMin < T.PROFILE_RISKY_MIN_DRIVING_MIN) return; // nothing to compare with
+    const restRate = (totalSigns - signs) / (restMin / 60);
     if (rate >= T.PROFILE_RISKY_RATE_FACTOR * restRate) out.push(h);
   });
   return out;

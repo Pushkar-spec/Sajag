@@ -4,7 +4,7 @@
  * the phone, so never add a field that could carry an image or landmarks.
  */
 import type { DriverProfile } from '../profile/driverProfile';
-import type { EventType, RiskEvent, TripSummary } from '../types';
+import { LEGACY_EVENT_TYPES, type EventType, type RiskEvent, type TripSummary } from '../types';
 
 export interface ApiEvent {
   id: string;
@@ -41,7 +41,8 @@ export function toApiEvent(e: RiskEvent): ApiEvent {
   };
 }
 
-export function toApiSummary(t: TripSummary) {
+/** `legacyOnly` keeps only the event types the first API release accepts in `counts`. */
+export function toApiSummary(t: TripSummary, legacyOnly = false) {
   return {
     trip_id: t.tripId,
     ended_at: t.endedAt,
@@ -49,7 +50,11 @@ export function toApiSummary(t: TripSummary) {
     duration_min: Math.max(0, t.durationMin),
     avg_risk: clamp(t.avgRisk, 0, 100),
     max_risk: clamp(t.maxRisk, 0, 100),
-    counts: Object.fromEntries(Object.entries(t.counts).filter(([, n]) => (n ?? 0) > 0)),
+    counts: Object.fromEntries(
+      Object.entries(t.counts).filter(
+        ([k, n]) => (n ?? 0) > 0 && (!legacyOnly || LEGACY_EVENT_TYPES.has(k as EventType)),
+      ),
+    ),
     safety_score: clamp(t.safetyScore, 0, 100),
   };
 }
@@ -135,8 +140,19 @@ export class ApiClient {
   sendEvents(events: ApiEvent[]) {
     return this.request<{ accepted: number; duplicates: number }>('POST', '/api/v1/events:batch', { events });
   }
-  closeTrip(t: TripSummary) {
-    return this.request('POST', `/api/v1/trips/${t.tripId}/summary`, toApiSummary(t));
+  /**
+   * Closes the trip. An older API rejects counts of event types it does not know (422): the
+   * summary is then sent again with those counts left out, so the trip still closes.
+   */
+  async closeTrip(t: TripSummary) {
+    const path = `/api/v1/trips/${t.tripId}/summary`;
+    try {
+      return await this.request('POST', path, toApiSummary(t));
+    } catch (e) {
+      const hasNew = Object.keys(t.counts).some((k) => !LEGACY_EVENT_TYPES.has(k as EventType));
+      if (!(e instanceof ApiError && e.status === 422 && hasNew)) throw e;
+      return this.request('POST', path, toApiSummary(t, true));
+    }
   }
   sos(p: SosPayload) {
     return this.request<{ status: string; notified: number }>('POST', '/api/v1/sos', p);

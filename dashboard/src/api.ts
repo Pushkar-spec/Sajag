@@ -61,6 +61,53 @@ export interface HotspotCell {
   distinct_drivers: number;
 }
 
+export type HabitKey = 'harsh' | 'rash' | 'speeding' | 'distraction' | 'fatigue';
+export interface Habit {
+  key: HabitKey;
+  count: number;
+  per_100km: number | null;
+  per_hour: number | null;
+}
+/** What the driver's phone learned (numbers only), as last uploaded. */
+export interface LearnedProfile {
+  trips: number;
+  driving_hours: number;
+  updated_at: string;
+  ear_open: number | null;
+  ear_closed_threshold: number | null;
+  mar_closed: number | null;
+  perclos_normal: number | null;
+  tiring_onset_min: number | null;
+  risky_hours: number[];
+  fatigue_by_hour: number[];
+  driving_min_by_hour: number[];
+  harsh_per_hour: number | null;
+  speeding_min_per_hour: number | null;
+  distraction_per_hour: number | null;
+  fatigue_per_hour: number | null;
+  safety_avg: number | null;
+}
+export interface DriverProfile {
+  device_id: string;
+  display_name: string;
+  days: number;
+  trips: number;
+  distance_km: number;
+  driving_hours: number;
+  habits: Habit[];
+  top_risks: string[];
+  /** Fatigue signs and driving minutes per hour of day (India time), index 0–23. */
+  fatigue_by_hour: number[];
+  driving_min_by_hour: number[];
+  risky_hours: number[];
+  safety_recent: number | null;
+  safety_previous: number | null;
+  trend: 'improving' | 'worsening' | 'steady' | 'not_enough_data';
+  coaching: string[];
+  learned: LearnedProfile | null;
+  learned_received_at: string | null;
+}
+
 export class Api {
   constructor(
     readonly baseUrl: string,
@@ -84,6 +131,9 @@ export class Api {
   tripEvents = (tripId: string) => this.get<RiskEvent[]>(`/api/v1/trips/${tripId}/events`);
   trend = (deviceId: string, days = 30) =>
     this.get<TrendPoint[]>(`/api/v1/drivers/${deviceId}/trend?days=${days}`);
+  /** Habits, risky hours, trend and coaching; 404 on an API from before this endpoint. */
+  profile = (deviceId: string, days = 30) =>
+    this.get<DriverProfile>(`/api/v1/drivers/${deviceId}/profile?days=${days}`);
   openSos = () => this.get<Sos[]>('/api/v1/sos/open');
   ackSos = (id: string) => this.get<{ status: string }>(`/api/v1/sos/${id}/ack`, 'POST');
   hotspots = (bbox: [number, number, number, number]) =>
@@ -102,6 +152,10 @@ export const EVENT_LABELS: Record<string, string> = {
   sharp_turn: 'Sharp turn',
   swerve: 'Swerving',
   speeding: 'Speeding',
+  rash_driving: 'Rash driving',
+  phone_use: 'Phone use while moving',
+  lane_weave: 'Lane weaving',
+  break_reminder: 'Break reminder',
   alert_raised: 'Alert raised',
   alert_cleared: 'Alert cleared',
   im_ok: "Driver pressed I'm OK",
@@ -128,3 +182,23 @@ export function timeAgo(iso: string | null, now = Date.now()): string {
   if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
   return `${Math.floor(s / 86400)} d ago`;
 }
+
+export const HABIT_LABELS: Record<HabitKey, string> = {
+  harsh: 'Harsh braking, acceleration, turns',
+  rash: 'Rash driving',
+  speeding: 'Speeding episodes',
+  distraction: 'Distraction (looking away, phone)',
+  fatigue: 'Tiredness signs',
+};
+
+/** Below this much driving in an hour of the day, its sign rate is not shown (as on the phone). */
+export const MIN_HOUR_DRIVING_MIN = 20;
+
+/** Tiredness signs per hour of driving for each hour of the day; null where there is too little driving. */
+export function signRates(p: Pick<DriverProfile, 'fatigue_by_hour' | 'driving_min_by_hour'>) {
+  return p.driving_min_by_hour.map((min, h) =>
+    min >= MIN_HOUR_DRIVING_MIN ? Math.round((p.fatigue_by_hour[h] / (min / 60)) * 10) / 10 : null,
+  );
+}
+
+export const hourLabel = (h: number) => `${String(h).padStart(2, '0')}:00`;

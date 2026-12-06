@@ -14,8 +14,10 @@ from sqlalchemy import select
 from .auth import hash_secret, new_secret
 from .cli import create_viewer
 from .config import get_settings
-from .db import Database, Device, Event, Link, Sos, Trip, Viewer, utcnow
+from .db import Database, Device, DriverProfile, Event, Link, Sos, Trip, Viewer, utcnow
+from .models import DriverProfileIn
 from .services.geo import cell_key, round_coord
+from .services.profile import IST
 
 DRIVERS = ["Ravi K.", "Anita S.", "Mohammed I.", "Lakshmi R.", "Gurpreet S."]
 # Bengaluru junctions where harsh events cluster (synthetic hotspots).
@@ -28,8 +30,49 @@ WEIGHTS = {
     "speeding": 3,
     "long_blink": 2,
     "yawn": 2,
+    "phone_use": 1,
+    "lane_weave": 1,
+    "rash_driving": 1,
 }
-PENALTY = {"harsh_brake": 2, "rapid_accel": 2, "sharp_turn": 2, "swerve": 3, "long_blink": 2, "microsleep": 5}
+FATIGUE = {"long_blink", "yawn", "lane_weave", "microsleep", "head_nod"}
+PENALTY = {
+    "harsh_brake": 2,
+    "rapid_accel": 2,
+    "sharp_turn": 2,
+    "swerve": 3,
+    "long_blink": 2,
+    "microsleep": 5,
+    "rash_driving": 5,
+    "phone_use": 3,
+    "lane_weave": 2,
+}
+
+
+def _learned(rnd: random.Random, i: int, now) -> DriverProfileIn:
+    """A plausible on-phone learned profile for demo driver i (later drivers are riskier)."""
+    drive = [0.0] * 24
+    signs = [0.0] * 24
+    for h in (7, 9, 13, 18, 22):
+        drive[h] = round(rnd.uniform(150, 400), 1)
+        signs[h] = round(rnd.uniform(0, 1.5) * (i + 1) * (3 if h == 22 else 1), 1)
+    return DriverProfileIn(
+        trips=rnd.randint(15, 25),
+        driving_hours=round(sum(drive) / 60, 1),
+        updated_at=now,
+        ear_open=round(rnd.uniform(0.27, 0.33), 3),
+        ear_closed_threshold=round(rnd.uniform(0.18, 0.22), 3),
+        mar_closed=round(rnd.uniform(0.05, 0.12), 3),
+        perclos_normal=round(rnd.uniform(0.04, 0.08), 3),
+        tiring_onset_min=round(rnd.uniform(140, 160) - 20 * i, 0),
+        risky_hours=[22] if i >= 2 else [],
+        fatigue_by_hour=signs,
+        driving_min_by_hour=drive,
+        harsh_per_hour=round(0.4 + 0.8 * i, 1),
+        speeding_min_per_hour=round(0.5 + 1.5 * i, 1),
+        distraction_per_hour=round(0.2 + 0.4 * i, 1),
+        fatigue_per_hour=round(0.3 + 0.5 * i, 1),
+        safety_avg=round(95 - 7 * i, 1),
+    )
 
 
 def seed(db: Database, days: int = 30, rnd: random.Random | None = None) -> dict:
@@ -53,8 +96,12 @@ def seed(db: Database, days: int = 30, rnd: random.Random | None = None) -> dict
             for d in range(days, 0, -1):
                 if rnd.random() < 0.3:
                     continue
-                start = (now - timedelta(days=d)).replace(
-                    hour=rnd.choice([7, 9, 13, 18, 22]), minute=rnd.randint(0, 59)
+                # Trip start hours are India time, so the dashboard's hour-of-day chart reads naturally.
+                start = (
+                    (now - timedelta(days=d))
+                    .astimezone(IST)
+                    .replace(hour=rnd.choice([7, 9, 13, 18, 22]), minute=rnd.randint(0, 59))
+                    .astimezone(now.tzinfo)
                 )
                 dur = rnd.uniform(20, 120)
                 trip = Trip(id=str(uuid4()), device_id=dev.id, started_at=start)
@@ -62,8 +109,13 @@ def seed(db: Database, days: int = 30, rnd: random.Random | None = None) -> dict
                 s.flush()
                 counts: dict[str, int] = {}
                 n_events = int(rnd.expovariate(1 / (3 * risky)))
+                # Night trips (22:00 IST) bring more tiredness signs, so risky hours show up.
+                night = start.astimezone(IST).hour >= 22 or start.astimezone(IST).hour < 5
+                weights = [w * (4 if night and k in FATIGUE else 1) for k, w in WEIGHTS.items()]
+                if night:
+                    n_events = int(n_events * 1.5) + 2
                 for _ in range(n_events):
-                    etype = rnd.choices(list(WEIGHTS), weights=list(WEIGHTS.values()))[0]
+                    etype = rnd.choices(list(WEIGHTS), weights=weights)[0]
                     lat, lon = rnd.choice(HOTSPOTS)
                     lat, lon = (
                         round_coord(lat + rnd.gauss(0, 0.0004)),
@@ -97,6 +149,7 @@ def seed(db: Database, days: int = 30, rnd: random.Random | None = None) -> dict
                 trip.max_risk = round(min(100, trip.avg_risk + rnd.uniform(10, 40)), 1)
                 trip.safety_score = round(max(0, min(100, 100 - penalty / max(hours, 0.25))), 1)
                 trip.counts_json = json.dumps(counts)
+            s.add(DriverProfile(device_id=dev.id, profile_json=_learned(rnd, i, now).model_dump_json()))
             if i == len(DRIVERS) - 1:
                 s.add(
                     Sos(

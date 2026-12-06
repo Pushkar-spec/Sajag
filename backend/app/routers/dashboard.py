@@ -11,9 +11,20 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..auth import current_viewer, get_session, require_visible, visible_device_ids
-from ..db import Device, Event, Sos, Trip, Viewer, utcnow
-from ..models import DriverOverview, HotspotCell, RiskEventIn, SosOut, StatusOut, TrendPoint, TripOut
+from ..db import Device, DriverProfile, Event, Sos, Trip, Viewer, utcnow
+from ..models import (
+    DriverOverview,
+    DriverProfileIn,
+    DriverProfileOut,
+    HotspotCell,
+    RiskEventIn,
+    SosOut,
+    StatusOut,
+    TrendPoint,
+    TripOut,
+)
 from ..services.geo import HOTSPOT_TYPES, MIN_DISTINCT_DRIVERS, cell_centre
+from ..services.profile import TripRow, build_profile
 
 router = APIRouter(prefix="/api/v1", tags=["dashboard"])
 
@@ -137,7 +148,47 @@ def trend(
     ]
 
 
-_ALERT_TYPES = ("alert_raised", "alert_cleared", "im_ok", "rest_suggested", "sos")
+_ALERT_TYPES = ("alert_raised", "alert_cleared", "im_ok", "rest_suggested", "sos", "break_reminder")
+
+
+@router.get("/drivers/{device_id}/profile", response_model=DriverProfileOut)
+def driver_profile(
+    device_id: UUID,
+    days: int = Query(30, ge=7, le=365),
+    visible: set[str] = Depends(visible_device_ids),
+    s: Session = Depends(get_session),
+):
+    """Habits, risky hours, safety trend and coaching from the last `days` days of synced data,
+    plus the profile the driver's phone learned (if it uploaded one)."""
+    require_visible(str(device_id), visible)
+    dev = s.get(Device, str(device_id))
+    if dev is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
+    since = utcnow() - timedelta(days=days)
+    trips = [
+        TripRow(t.started_at, t.duration_min, t.distance_km, t.safety_score)
+        for t in s.scalars(select(Trip).where(Trip.device_id == dev.id, Trip.started_at >= since).limit(2000))
+    ]
+    events = s.execute(
+        select(Event.type, Event.started_at)
+        .where(Event.device_id == dev.id, Event.started_at >= since)
+        .limit(50_000)
+    ).all()
+    row = s.get(DriverProfile, dev.id)
+    learned = None
+    if row is not None:
+        try:
+            learned = DriverProfileIn.model_validate_json(row.profile_json)
+        except ValueError:  # an unreadable old upload is ignored, not a 500
+            learned = None
+    return DriverProfileOut(
+        device_id=UUID(dev.id),
+        display_name=dev.display_name,
+        days=days,
+        learned=learned,
+        learned_received_at=row.updated_at if learned is not None else None,
+        **build_profile(trips, [(t, ts) for t, ts in events]),
+    )
 
 
 def _sos_out(row: Sos, name: str) -> SosOut:

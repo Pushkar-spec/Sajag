@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { RiskEvent, TripSummary } from '../types';
-import { ApiClient, toApiEvent, type SosPayload } from './api';
+import { ApiClient, toApiEvent, toApiProfile, type SosPayload } from './api';
+import { emptyProfile } from '../profile/driverProfile';
+import { LEGACY_EVENT_TYPES } from '../types';
 import { SyncWorker, type SyncStore } from './SyncWorker';
 import { telegram } from './cloud';
 import type { Settings } from './db';
@@ -118,6 +120,57 @@ describe('SyncWorker', () => {
     expect(w.delayMs).toBe(60_000);
     expect(store.events.get('e')!.sent).toBe(false);
     expect(w.lastError).toMatch(/503/);
+  });
+});
+
+describe('an API from before the new event types (strict schemas)', () => {
+  /** Rejects, like the first release, any event type or count key it does not know, and profiles. */
+  function oldServer() {
+    const calls: { path: string; body: unknown; status: number }[] = [];
+    const fetcher = (async (url: string, init: RequestInit) => {
+      const path = new URL(url).pathname;
+      const body = init.body ? JSON.parse(String(init.body)) : null;
+      const known = (t: string) => LEGACY_EVENT_TYPES.has(t as never);
+      let status = 200;
+      if (path === '/api/v1/devices/me/profile') status = 404;
+      else if (path.endsWith('events:batch') && body.events.some((e: { type: string }) => !known(e.type)))
+        status = 422;
+      else if (path.endsWith('/summary') && Object.keys(body.counts).some((k) => !known(k))) status = 422;
+      calls.push({ path, body, status });
+      return new Response(JSON.stringify({ accepted: 1, duplicates: 0, status: 'ok' }), { status });
+    }) as unknown as typeof fetch;
+    return { calls, api: new ApiClient('https://api.test', 'key', fetcher) };
+  }
+
+  it('keeps core events and still closes a trip that had new event types', async () => {
+    const store = new MemStore();
+    store.events.set('a', { ...ev('a'), sent: false });
+    store.events.set('b', { ...ev('b', { type: 'rash_driving' as never }), sent: false });
+    store.trips.push({
+      tripId: 'trip-1',
+      startedAt: '2026-12-05T10:00:00Z',
+      endedAt: '2026-12-05T11:00:00Z',
+      distanceKm: 30,
+      durationMin: 60,
+      avgRisk: 20,
+      maxRisk: 70,
+      counts: { harsh_brake: 3, rash_driving: 1 },
+      safetyScore: 80,
+      synced: false,
+    });
+    const { calls, api } = oldServer();
+    await new SyncWorker(api, store, () => 0).syncOnce();
+    const ok = calls.filter((c) => c.status === 200).map((c) => c.path);
+    expect(ok).toEqual(['/api/v1/events:batch', '/api/v1/trips', '/api/v1/trips/trip-1/summary']);
+    const summary = calls.filter((c) => c.status === 200).at(-1)!.body as { counts: object };
+    expect(summary.counts).toEqual({ harsh_brake: 3 });
+    expect(store.trips[0].synced).toBe(true);
+    expect([...store.events.values()].every((e) => e.sent)).toBe(true);
+  });
+
+  it('a profile upload to an old API fails quietly', async () => {
+    const { api } = oldServer();
+    await expect(api.putProfile(toApiProfile(emptyProfile(), []))).rejects.toMatchObject({ status: 404 });
   });
 });
 

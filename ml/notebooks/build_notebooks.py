@@ -44,21 +44,26 @@ SETUP = f'''
 # ---- Settings -------------------------------------------------------------
 REPO_URL = "{REPO}"
 BRANCH = "main"
-SAVE_TO_DRIVE = False    # True: copy the results to Google Drive as well (survives disconnects)
+SAVE_TO_DRIVE = False    # Colab only: also copy the results to Google Drive (survives disconnects)
 # ---------------------------------------------------------------------------
 import os, subprocess, sys
-os.chdir("/content")
-if not os.path.exists("/content/Sajag"):
-    subprocess.run(["git", "clone", "--depth", "1", "-b", BRANCH, REPO_URL, "/content/Sajag"], check=True)
+# Runs on Google Colab or on Kaggle Notebooks (free GPU, datasets attached as inputs).
+ON_KAGGLE = os.path.isdir("/kaggle/input")
+BASE = "/kaggle/working" if ON_KAGGLE else "/content"         # the results zip is written here
+REPO_DIR = "/tmp/Sajag" if ON_KAGGLE else "/content/Sajag"    # on Kaggle, kept out of the saved output
+DATA = "/tmp/sajag_data" if ON_KAGGLE else "/content/data"    # datasets and crops, never saved
+os.makedirs(DATA, exist_ok=True)
+if not os.path.exists(REPO_DIR):
+    subprocess.run(["git", "clone", "--depth", "1", "-b", BRANCH, REPO_URL, REPO_DIR], check=True)
 else:
-    subprocess.run(["git", "-C", "/content/Sajag", "pull", "--ff-only"], check=False)
-os.chdir("/content/Sajag/ml")
-sys.path.insert(0, "/content/Sajag/ml")
-print(subprocess.run(["git", "log", "--oneline", "-1"], capture_output=True, text=True).stdout)
+    subprocess.run(["git", "-C", REPO_DIR, "pull", "--ff-only"], check=False)
+os.chdir(f"{{REPO_DIR}}/ml")
+sys.path.insert(0, f"{{REPO_DIR}}/ml")
+print("Kaggle" if ON_KAGGLE else "Colab", "|", subprocess.run(["git", "log", "--oneline", "-1"], capture_output=True, text=True).stdout)
 '''
 
 INSTALL = """
-# TF.js converter without its heavy extras (JAX, TF-DF), which would replace Colab's TensorFlow.
+# TF.js converter without its heavy extras (JAX, TF-DF), which would replace the installed TensorFlow.
 import tensorflow as tf, importlib.util
 tf_minor = ".".join(tf.__version__.split(".")[:2])
 pkgs = ["tensorflowjs==4.22.0"]
@@ -66,70 +71,116 @@ if importlib.util.find_spec("tf_keras") is None:
     pkgs.append(f"tf_keras~={tf_minor}.0")
 PKGS = " ".join(pkgs)
 !pip install -q --no-deps {PKGS}
-!npm install --silent --prefix /content/Sajag/ml/export
-print("TensorFlow", tf.__version__, "| GPU:", tf.config.list_physical_devices("GPU") or "none (Runtime > Change runtime type > T4 GPU)")
+
+# Node 18+ runs the exported model for the export check; fetch a portable copy if it is missing.
+def node_major():
+    try:
+        out = subprocess.run(["node", "--version"], capture_output=True, text=True).stdout
+        return int(out.strip().lstrip("v").split(".")[0])
+    except Exception:
+        return 0
+if node_major() < 18:
+    !curl -fsSL https://nodejs.org/dist/v20.18.1/node-v20.18.1-linux-x64.tar.xz | tar -xJ -C /tmp
+    os.environ["PATH"] = "/tmp/node-v20.18.1-linux-x64/bin:" + os.environ["PATH"]
+!npm install --silent --prefix {REPO_DIR}/ml/export
+print("TensorFlow", tf.__version__, "| node", node_major(), "| GPU:", tf.config.list_physical_devices("GPU")
+      or "none (Colab: Runtime > Change runtime type > T4 GPU; Kaggle: Settings > Accelerator > GPU T4 x2)")
 """
 
 KAGGLE = """
-# Your Kaggle token stays in this temporary Colab machine only (never in the repo or Drive).
-# Kaggle > Settings > API gives either a new API token ("KGAT_...") or a legacy kaggle.json.
-# Option A (recommended): Colab secrets (key icon, left bar), with "Notebook access" switched ON:
-#     new token:    KAGGLE_API_TOKEN = KGAT_...
-#     legacy key:   KAGGLE_USERNAME + KAGGLE_KEY
-# Option B: if no secret is readable you are asked to upload kaggle.json (or a .txt file with the token).
-import json, os, pathlib, subprocess
-subprocess.run(["pip", "install", "-q", "-U", "kaggle"], check=True)  # new tokens need a recent kaggle CLI
-home = pathlib.Path.home() / ".kaggle"
-home.mkdir(exist_ok=True)
-
-def save(username=None, key=None):
-    key = (key or "").strip()
-    if key.startswith("KGAT_"):  # new-style API token
-        f = home / "access_token"
-        f.write_text(key)
-    else:  # legacy username + key
-        f = home / "kaggle.json"
-        f.write_text(json.dumps({"username": username, "key": key}))
-    f.chmod(0o600)
-    return f
-
-secrets = {}
-try:
-    from google.colab import userdata
-    for name in ("KAGGLE_API_TOKEN", "KAGGLE_USERNAME", "KAGGLE_KEY"):
-        try:
-            secrets[name] = userdata.get(name)
-        except Exception as e:  # missing secret, or "Notebook access" is off
-            print(f"secret {name}: not readable ({type(e).__name__})")
-except ImportError:
-    pass
-
-if secrets.get("KAGGLE_API_TOKEN"):
-    where = save(key=secrets["KAGGLE_API_TOKEN"])
-elif secrets.get("KAGGLE_KEY"):
-    where = save(secrets.get("KAGGLE_USERNAME"), secrets["KAGGLE_KEY"])
-elif (home / "access_token").exists() or (home / "kaggle.json").exists():
-    where = "existing file in ~/.kaggle"
+if ON_KAGGLE:
+    print("Running on Kaggle: datasets come from the notebook's inputs, no token needed.")
 else:
-    from google.colab import files
-    print("No readable secret: upload kaggle.json, or a .txt file containing your KGAT_ token.")
-    up = files.upload()
-    name, raw = next(iter(up.items()))
-    text = raw.decode().strip()
+    # Your Kaggle token stays in this temporary Colab machine only (never in the repo or Drive).
+    # Kaggle > Settings > API gives either a new API token ("KGAT_...") or a legacy kaggle.json.
+    # Option A (recommended): Colab secrets (key icon, left bar), with "Notebook access" switched ON:
+    #     new token:    KAGGLE_API_TOKEN = KGAT_...
+    #     legacy key:   KAGGLE_USERNAME + KAGGLE_KEY
+    # Option B: if no secret is readable you are asked to upload kaggle.json (or a .txt file with the token).
+    import json, os, pathlib, subprocess
+    subprocess.run(["pip", "install", "-q", "-U", "kaggle"], check=True)  # new tokens need a recent kaggle CLI
+    home = pathlib.Path.home() / ".kaggle"
+    home.mkdir(exist_ok=True)
+
+    def save(username=None, key=None):
+        key = (key or "").strip()
+        if key.startswith("KGAT_"):  # new-style API token
+            f = home / "access_token"
+            f.write_text(key)
+        else:  # legacy username + key
+            f = home / "kaggle.json"
+            f.write_text(json.dumps({"username": username, "key": key}))
+        f.chmod(0o600)
+        return f
+
+    secrets = {}
     try:
-        tok = json.loads(text)
-        where = save(tok.get("username"), tok.get("key") or tok.get("token"))
-    except json.JSONDecodeError:
-        where = save(key=text)
-    for n in up:
-        os.remove(n)  # do not leave a copy in /content
-print("token saved:", where)
-check = subprocess.run(
-    ["kaggle", "datasets", "files", "akashshingha850/mrl-eye-dataset", "--page-size", "1"],
-    capture_output=True, text=True,
-)
-print("Kaggle login OK" if check.returncode == 0 else "Kaggle login FAILED:\\n" + check.stdout + check.stderr)
+        from google.colab import userdata
+        for name in ("KAGGLE_API_TOKEN", "KAGGLE_USERNAME", "KAGGLE_KEY"):
+            try:
+                secrets[name] = userdata.get(name)
+            except Exception as e:  # missing secret, or "Notebook access" is off
+                print(f"secret {name}: not readable ({type(e).__name__})")
+    except ImportError:
+        pass
+
+    if secrets.get("KAGGLE_API_TOKEN"):
+        where = save(key=secrets["KAGGLE_API_TOKEN"])
+    elif secrets.get("KAGGLE_KEY"):
+        where = save(secrets.get("KAGGLE_USERNAME"), secrets["KAGGLE_KEY"])
+    elif (home / "access_token").exists() or (home / "kaggle.json").exists():
+        where = "existing file in ~/.kaggle"
+    else:
+        from google.colab import files
+        print("No readable secret: upload kaggle.json, or a .txt file containing your KGAT_ token.")
+        up = files.upload()
+        name, raw = next(iter(up.items()))
+        text = raw.decode().strip()
+        try:
+            tok = json.loads(text)
+            where = save(tok.get("username"), tok.get("key") or tok.get("token"))
+        except json.JSONDecodeError:
+            where = save(key=text)
+        for n in up:
+            os.remove(n)  # do not leave a copy in /content
+    print("token saved:", where)
+    check = subprocess.run(
+        ["kaggle", "datasets", "files", "akashshingha850/mrl-eye-dataset", "--page-size", "1"],
+        capture_output=True, text=True,
+    )
+    print("Kaggle login OK" if check.returncode == 0 else "Kaggle login FAILED:\\n" + check.stdout + check.stderr)
 """
+
+GET_DATA = '''
+def find_input(slug):
+    """Folder of a dataset attached to this Kaggle notebook (Add Input), if any."""
+    for dirpath, dirnames, _ in os.walk("/kaggle/input"):
+        if os.path.basename(dirpath) == slug:
+            return dirpath
+        if dirpath.count(os.sep) > 6:
+            dirnames[:] = []
+    return None
+
+
+def get_datasets(datasets):
+    """Kaggle: link attached inputs (or fetch with kagglehub). Colab: download with the kaggle CLI."""
+    for name, ref in datasets.items():
+        dest = f"{DATA}/{name}"
+        if os.path.exists(dest):
+            print(f"{name}: already at {dest}")
+            continue
+        src = find_input(ref.split("/")[1]) if ON_KAGGLE else None
+        if ON_KAGGLE and src is None:
+            import kagglehub  # not attached as an input: download it (needs Settings > Internet on)
+            src = kagglehub.dataset_download(ref)
+        if src:
+            os.symlink(src, dest)
+            print(f"{name}: {ref} -> {src}")
+        else:
+            subprocess.run(["kaggle", "datasets", "download", "-d", ref, "-p", dest, "--unzip", "-q"], check=True)
+            print(f"{name}: downloaded {ref}")
+    subprocess.run(f"du -shL {DATA}/*", shell=True)
+'''
 
 TREE = '''
 def show_tree(root, depth=3):
@@ -149,17 +200,20 @@ def show_tree(root, depth=3):
 SAVE = """
 import shutil, time
 stamp = time.strftime("%Y%m%d-%H%M")
-bundle = f"/content/sajag_{{name}}_{{stamp}}"
-shutil.make_archive(bundle, "zip", "/content/Sajag/ml/out")
+bundle = f"{BASE}/sajag_{{name}}_{{stamp}}"
+shutil.make_archive(bundle, "zip", f"{REPO_DIR}/ml/out")
 print("bundle:", bundle + ".zip")
-if SAVE_TO_DRIVE:
-    from google.colab import drive
-    drive.mount("/content/drive")
-    os.makedirs("/content/drive/MyDrive/sajag", exist_ok=True)
-    shutil.copy(bundle + ".zip", "/content/drive/MyDrive/sajag/")
-    print("copied to Drive: MyDrive/sajag/")
-from google.colab import files
-files.download(bundle + ".zip")
+if ON_KAGGLE:
+    print("Kaggle: download it from the Output panel on the right, or from the saved version's Output tab.")
+else:
+    if SAVE_TO_DRIVE:
+        from google.colab import drive
+        drive.mount("/content/drive")
+        os.makedirs("/content/drive/MyDrive/sajag", exist_ok=True)
+        shutil.copy(bundle + ".zip", "/content/drive/MyDrive/sajag/")
+        print("copied to Drive: MyDrive/sajag/")
+    from google.colab import files
+    files.download(bundle + ".zip")
 """
 
 
@@ -177,9 +231,20 @@ exports them for the phone:
 | `eye_state` | MRL Eye (Kaggle mirror) | 64×64 eye crop | `p_closed` |
 | `yawn` | NTHU-DDD multi-class + Kaggle drowsiness-dataset (training only) | 96×96 mouth crop | `p_yawn` |
 
-**Before you start:** Runtime → Change runtime type → **T4 GPU**. Then Runtime → Run all, and
-answer the Kaggle prompt. A full run takes roughly 1.5 to 2 hours; set `QUICK = True` below for
-a 15-minute rehearsal on a slice of the data.
+**Runs on Google Colab or on Kaggle Notebooks** (the same notebook detects where it is).
+
+- **Colab:** Runtime → Change runtime type → **T4 GPU**, then Runtime → Run all, and answer the
+  Kaggle token prompt.
+- **Kaggle** (free GPU, about 30 h a week; good when Colab's GPU quota is used up): your Kaggle
+  account must be phone-verified. Create → New Notebook → File → Import Notebook → upload this
+  `.ipynb`. In the right panel: Session options → Accelerator **GPU T4 x2**, **Internet on**, and
+  Add Input → add `akashshingha850/mrl-eye-dataset`, `samymesbah/nthu-dataset-ddd-multi-class` and
+  `dheerajperumandla/drowsiness-dataset` (if one is missing the notebook downloads it). No token
+  needed. Then **Save Version → Save & Run All (Commit)**: it runs in the background, even with
+  the browser closed, and the results zip appears in that version's **Output** tab.
+
+A full run takes roughly 1.5 to 2 hours; set `QUICK = True` below for a 15-minute rehearsal on a
+slice of the data.
 
 **Version 2 (after the first run on 5 Dec: eye 86 %, yawn at chance).**
 - Eye: wider MobileNetV2 (α 0.75, about 2.8 MB), 80 layers fine-tuned with a cosine learning
@@ -207,19 +272,25 @@ Datasets are downloaded into this temporary machine only and must never be commi
             code(INSTALL),
             md("## 2 · Download the datasets from Kaggle"),
             code(KAGGLE),
-            code("""
+            code(
+                """
 QUICK = False  # True: small slices for a fast rehearsal
-!kaggle datasets download -d akashshingha850/mrl-eye-dataset -p /content/data/mrl --unzip -q
-!kaggle datasets download -d samymesbah/nthu-dataset-ddd-multi-class -p /content/data/nthu --unzip -q
-!kaggle datasets download -d dheerajperumandla/drowsiness-dataset -p /content/data/yawn_extra --unzip -q
-!du -sh /content/data/*
-"""),
+"""
+                + GET_DATA
+                + """
+get_datasets({
+    "mrl": "akashshingha850/mrl-eye-dataset",
+    "nthu": "samymesbah/nthu-dataset-ddd-multi-class",
+    "yawn_extra": "dheerajperumandla/drowsiness-dataset",
+})
+"""
+            ),
             code(
                 TREE
                 + """
-print("MRL Eye:"); show_tree("/content/data/mrl")
-print("\\nNTHU-DDD:"); show_tree("/content/data/nthu")
-print("\\nExtra yawn images:"); show_tree("/content/data/yawn_extra")
+print("MRL Eye:"); show_tree(f"{DATA}/mrl")
+print("\\nNTHU-DDD:"); show_tree(f"{DATA}/nthu")
+print("\\nExtra yawn images:"); show_tree(f"{DATA}/yawn_extra")
 """
             ),
             md("""
@@ -234,10 +305,10 @@ personal calibration** (what the app would see after its 10 s calibration), and 
 95 % target is met. `report.json` also lists every test person separately.
 """),
             code("""
-!python -m eye_yawn.prepare --task eye --root /content/data/mrl --out out/eye_index.json --dry-run
+!python -m eye_yawn.prepare --task eye --root {DATA}/mrl --out out/eye_index.json --dry-run
 """),
             code("""
-!python -m eye_yawn.prepare --task eye --root /content/data/mrl --out out/eye_index.json
+!python -m eye_yawn.prepare --task eye --root {DATA}/mrl --out out/eye_index.json
 if QUICK:
     import json, random
     idx = json.load(open("out/eye_index.json")); random.seed(0)
@@ -270,18 +341,21 @@ eye model, and the app keeps using its mouth-opening rule for yawns.
 """),
             code("""
 !pip install -q mediapipe
+import ctypes.util
+if ctypes.util.find_library("EGL") is None:  # MediaPipe needs libEGL; Colab has it, other images may not
+    os.system("apt-get -qq update > /dev/null && apt-get -qq install -y libegl1 libgles2 > /dev/null")
 import mediapipe; print("mediapipe", mediapipe.__version__)
 # If pip asks you to restart the session: Runtime > Restart session, then run all cells again.
 """),
             code("""
-!python -m eye_yawn.prepare --task yawn --root /content/data/nthu --out out/yawn_index.json --unmatched-negative \\
-    --extra-root /content/data/yawn_extra --dry-run
+!python -m eye_yawn.prepare --task yawn --root {DATA}/nthu --out out/yawn_index.json --unmatched-negative \\
+    --extra-root {DATA}/yawn_extra --dry-run
 """),
             code("""
 LIMIT = 1500 if QUICK else 15000   # faces per label to crop (about 10 ms each)
-!python -m eye_yawn.prepare --task yawn --root /content/data/nthu --out out/yawn_index.json \\
-    --unmatched-negative --extra-root /content/data/yawn_extra --relabel-mar \\
-    --crop-cache /content/data/crops/mouth --landmarker /content/data/face_landmarker.task --limit-per-label {LIMIT}
+!python -m eye_yawn.prepare --task yawn --root {DATA}/nthu --out out/yawn_index.json \\
+    --unmatched-negative --extra-root {DATA}/yawn_extra --relabel-mar \\
+    --crop-cache {DATA}/crops/mouth --landmarker {DATA}/face_landmarker.task --limit-per-label {LIMIT}
 """),
             code("""
 # Leave-one-person-out: one model per NTHU person (trained on the others + extra images), then a
@@ -358,8 +432,8 @@ confirm the mapping. Datasets stay in this temporary machine and are never commi
             code(INSTALL),
             md("## 2 · Ferreira trips"),
             code("""
-!git clone --depth 1 https://github.com/jair-jr/driverBehaviorDataset.git /content/data/ferreira 2>/dev/null || echo "already downloaded"
-!ls /content/data/ferreira/data
+!git clone --depth 1 https://github.com/jair-jr/driverBehaviorDataset.git {DATA}/ferreira 2>/dev/null || echo "already downloaded"
+!ls {DATA}/ferreira/data
 """),
             md("""
 ## 3 · Optional: Mendeley (India) recordings
@@ -370,13 +444,15 @@ not list are ignored. The phone must have stayed fixed in the car during each re
 """),
             code("""
 USE_MENDELEY = False
+MENDELEY_DIR = f"{DATA}/mendeley"  # Kaggle: add the zip as a private dataset input and point this at it
 if USE_MENDELEY:
-    from google.colab import files
     import zipfile, glob, pandas as pd
-    up = files.upload()
-    for name in up:
-        zipfile.ZipFile(name).extractall("/content/data/mendeley")
-    csvs = sorted(glob.glob("/content/data/mendeley/**/*.csv", recursive=True))
+    if not ON_KAGGLE:
+        from google.colab import files
+        up = files.upload()
+        for name in up:
+            zipfile.ZipFile(name).extractall(MENDELEY_DIR)
+    csvs = sorted(glob.glob(f"{MENDELEY_DIR}/**/*.csv", recursive=True))
     print(len(csvs), "CSV files, e.g.", csvs[:3])
     df = pd.read_csv(csvs[0]); print(df.head()); print(df.columns.tolist())
     for c in df.columns:
@@ -406,7 +482,7 @@ Leave-one-trip-out: each trip is scored by a model that never saw it. The printo
 model with the app's rules on the same windows. Target macro-F1 ≥ 0.80 (a goal, not a promise).
 """),
             code("""
-!python -m driving_events.train --ferreira /content/data/ferreira/data --out out/driving_events {EXTRA}
+!python -m driving_events.train --ferreira {DATA}/ferreira/data --out out/driving_events {EXTRA}
 """),
             code("""
 import json

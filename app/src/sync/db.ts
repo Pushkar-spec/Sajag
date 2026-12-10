@@ -4,7 +4,8 @@
  * the user and never stored here. `sent` / `synced` flags drive the offline sync queue.
  */
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { CalibrationProfile, Language, RiskEvent, TripSummary } from '../types';
+import type { CalibrationProfile, Language, RiskEvent, SleepBand, TripSummary } from '../types';
+import { emptyProfile, type DriverProfile } from '../profile/driverProfile';
 import type { LimitCache, SpeedLimit } from '../pipeline/speed/speedLimit';
 import type { SosPayload } from './api';
 import type { SyncStore } from './SyncWorker';
@@ -23,6 +24,10 @@ export interface Settings {
   showDebug: boolean;
   /** AI eye check: eye-state model as a second opinion on eye closure (missing = on). */
   eyeModel?: boolean;
+  /** AI driving check: the 1D-CNN adds driving events the rules miss (missing = on). */
+  drivingModel?: boolean;
+  /** Pre-trip check: last night's sleep, and when it was answered (it counts for 16 hours). */
+  lastSleep?: { band: SleepBand; at: string } | null;
   /** Demo only: let a replay send a real SOS (shows the SOS on the dashboard during the pitch). */
   allowReplaySos?: boolean;
   /** Sajag cloud (optional). Without it the app works fully offline and nothing is synced. */
@@ -98,6 +103,28 @@ export async function listTrips(): Promise<TripSummary[]> {
 }
 export async function queueSos(p: SosPayload) {
   await (await db()).put('outbox', p);
+}
+
+/** What Sajag has learned about this driver over past trips (numbers only, on the phone). */
+export async function loadDriverProfile(): Promise<DriverProfile> {
+  const p = (await (await db()).get('profile', 'driver')) as DriverProfile | undefined;
+  return p?.version === 1 ? p : emptyProfile();
+}
+export async function saveDriverProfile(p: DriverProfile) {
+  await (await db()).put('profile', p, 'driver');
+}
+/** "Forget what Sajag learned": starts the profile again from scratch. */
+export async function resetDriverProfile(): Promise<DriverProfile> {
+  const p = emptyProfile();
+  await saveDriverProfile(p);
+  return p;
+}
+
+/** The pre-trip sleep answer if it was given in the last 16 hours. */
+export function currentSleep(s: Settings, now = Date.now()): SleepBand | null {
+  const ls = s.lastSleep;
+  if (!ls) return null;
+  return now - Date.parse(ls.at) <= 16 * 3600_000 ? ls.band : null;
 }
 
 export const idbLimitCache: LimitCache = {

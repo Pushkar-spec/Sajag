@@ -30,6 +30,19 @@ export function SummaryScreen({
         <Stat label="Average risk" value={`${s.avgRisk}`} />
         <Stat label="Peak risk" value={`${s.maxRisk}`} />
       </div>
+      {(s.tirednessMax != null || (s.modelOnlyEvents ?? 0) > 0) && (
+        <div className="grid grid-cols-2 gap-2 text-center text-sm">
+          {s.tirednessMax != null && (
+            <Stat
+              label="Most tired (0–100)"
+              value={`${s.tirednessMax}${s.tirednessMax >= 60 ? ' tired' : s.tirednessMax >= 35 ? ' tiring' : ''}`}
+            />
+          )}
+          {(s.modelOnlyEvents ?? 0) > 0 && (
+            <Stat label="Extra events found by the AI" value={`${s.modelOnlyEvents}`} />
+          )}
+        </div>
+      )}
       <section className="rounded-xl bg-slate-800 p-4">
         <h2 className="mb-2 font-semibold">Top reasons</h2>
         {top.length === 0 ? (
@@ -46,6 +59,27 @@ export function SummaryScreen({
         )}
       </section>
       <p className="rounded-xl bg-emerald-900/40 p-4 text-sm text-emerald-100">{tipFor(s.counts)}</p>
+      {s.usual && s.usual.length > 0 && (
+        <section className="rounded-xl bg-slate-800 p-4">
+          <h2 className="mb-2 font-semibold">Compared with your usual</h2>
+          <ul className="space-y-1 text-sm">
+            {s.usual.map((u) => (
+              <li key={u.label} className="flex justify-between gap-2">
+                <span>{u.label}</span>
+                <span className={u.worse ? 'font-semibold text-amber-300' : 'text-slate-300'}>
+                  {u.trip} vs usual {u.usual} {u.unit}
+                  {u.worse ? ' ▲' : ''}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {s.learnedTrips != null && (
+        <p className="text-center text-xs text-slate-400">
+          Sajag learned from this trip ({s.learnedTrips} trip{s.learnedTrips === 1 ? '' : 's'} so far).
+        </p>
+      )}
       {report != null && (
         <button
           className="rounded-xl bg-indigo-600 p-3 font-semibold"

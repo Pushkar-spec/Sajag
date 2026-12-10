@@ -142,6 +142,15 @@ class TelegramContact(Base):
     __table_args__ = (Index("idx_telegram_contacts_chat", "chat_id"),)
 
 
+class DriverProfile(Base):
+    """The per-driver profile the phone learned (numbers only), as last uploaded."""
+
+    __tablename__ = "driver_profiles"
+    device_id: Mapped[str] = mapped_column(ForeignKey("devices.id", ondelete="CASCADE"), primary_key=True)
+    profile_json: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Database:
     def __init__(self, url: str):
         connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}

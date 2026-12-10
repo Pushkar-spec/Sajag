@@ -5,7 +5,7 @@ landmarks) is rejected with 422. Never add an image or landmark field here.
 """
 
 from datetime import date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,6 +14,8 @@ EventType = Literal[
     "long_blink", "microsleep", "yawn", "head_nod", "look_away", "face_lost",
     "harsh_brake", "rapid_accel", "sharp_turn", "swerve", "speeding",
     "alert_raised", "alert_cleared", "im_ok", "rest_suggested", "sos",
+    # Added for the problem-statement alignment (docs/REQUIREMENTS_ALIGNMENT.md):
+    "rash_driving", "phone_use", "lane_weave", "break_reminder",
 ]  # fmt: skip
 
 
@@ -164,3 +166,62 @@ class Health(Strict):
     status: str
     db: str
     version: str
+
+
+Hour = Annotated[int, Field(ge=0, le=23)]
+PerHour = Annotated[float, Field(ge=0, le=100_000)]
+Minutes = Annotated[float, Field(ge=0, le=1_000_000)]
+
+
+class DriverProfileIn(Strict):
+    """What the phone learned about its driver over past trips: numbers only, no media or location."""
+
+    trips: int = Field(ge=0, le=100_000)
+    driving_hours: float = Field(ge=0, le=100_000)
+    updated_at: datetime
+    ear_open: float | None = Field(default=None, ge=0, le=1)
+    ear_closed_threshold: float | None = Field(default=None, ge=0, le=1)
+    mar_closed: float | None = Field(default=None, ge=0, le=2)
+    perclos_normal: float | None = Field(default=None, ge=0, le=1)
+    tiring_onset_min: float | None = Field(default=None, ge=0, le=1440)
+    risky_hours: list[Hour] = Field(default_factory=list, max_length=24)
+    fatigue_by_hour: list[PerHour] = Field(min_length=24, max_length=24)
+    driving_min_by_hour: list[Minutes] = Field(min_length=24, max_length=24)
+    harsh_per_hour: float | None = Field(default=None, ge=0, le=1000)
+    speeding_min_per_hour: float | None = Field(default=None, ge=0, le=60)
+    distraction_per_hour: float | None = Field(default=None, ge=0, le=1000)
+    fatigue_per_hour: float | None = Field(default=None, ge=0, le=1000)
+    safety_avg: float | None = Field(default=None, ge=0, le=100)
+
+
+HabitKey = Literal["harsh", "rash", "speeding", "distraction", "fatigue"]
+
+
+class HabitOut(Strict):
+    key: HabitKey
+    count: int
+    per_100km: float | None
+    per_hour: float | None
+
+
+class DriverProfileOut(Strict):
+    """A driver's habits over the last `days` days, from synced trips and events, plus the
+    profile their phone learned (if it uploaded one)."""
+
+    device_id: UUID
+    display_name: str
+    days: int
+    trips: int
+    distance_km: float
+    driving_hours: float
+    habits: list[HabitOut]
+    top_risks: list[str]
+    fatigue_by_hour: list[int]
+    driving_min_by_hour: list[float]
+    risky_hours: list[int]
+    safety_recent: float | None
+    safety_previous: float | None
+    trend: Literal["improving", "worsening", "steady", "not_enough_data"]
+    coaching: list[str]
+    learned: DriverProfileIn | None
+    learned_received_at: datetime | None

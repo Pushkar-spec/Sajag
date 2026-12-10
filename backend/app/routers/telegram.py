@@ -42,6 +42,9 @@ REASON_TEXT = {
     "sharp_turn": "sharp turn",
     "swerve": "swerving",
     "speeding": "speeding",
+    "rash_driving": "rash driving",
+    "phone_use": "phone use while moving",
+    "lane_weave": "lane weaving",
 }
 
 

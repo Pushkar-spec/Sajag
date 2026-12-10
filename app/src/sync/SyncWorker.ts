@@ -6,7 +6,7 @@
  * An event is sent only once it has stopped changing (an episode such as a microsleep is
  * updated under the same id while it lasts), or once its trip has ended.
  */
-import type { RiskEvent, TripSummary } from '../types';
+import { LEGACY_EVENT_TYPES, type RiskEvent, type TripSummary } from '../types';
 import { ApiError, toApiEvent, type ApiClient, type SosPayload } from './api';
 
 export const SETTLE_MS = 30_000;
@@ -64,16 +64,22 @@ export class SyncWorker {
     const ready = (await this.store.unsentEvents()).filter(
       (e) => e.updatedAt <= cutoff || ended.has(e.tripId),
     );
-    for (let i = 0; i < ready.length; i += BATCH_SIZE) {
-      const chunk = ready.slice(i, i + BATCH_SIZE);
-      try {
-        await this.api.sendEvents(chunk.map(toApiEvent));
-      } catch (e) {
-        if (!(e instanceof ApiError && e.permanent)) throw e;
-        // A permanently rejected batch (e.g. 422) is dropped so it cannot block the queue.
+    // Event types added after the first release go in their own batches: an older API that
+    // rejects a new type (422) then drops only those, never the core events.
+    const core = ready.filter((e) => LEGACY_EVENT_TYPES.has(e.type));
+    const added = ready.filter((e) => !LEGACY_EVENT_TYPES.has(e.type));
+    for (const group of [core, added]) {
+      for (let i = 0; i < group.length; i += BATCH_SIZE) {
+        const chunk = group.slice(i, i + BATCH_SIZE);
+        try {
+          await this.api.sendEvents(chunk.map(toApiEvent));
+        } catch (e) {
+          if (!(e instanceof ApiError && e.permanent)) throw e;
+          // A permanently rejected batch (e.g. 422) is dropped so it cannot block the queue.
+        }
+        await this.store.markEventsSent(chunk.map((e) => e.id));
+        result.events += chunk.length;
       }
-      await this.store.markEventsSent(chunk.map((e) => e.id));
-      result.events += chunk.length;
     }
 
     // 3. Trip summaries (open the trip first: idempotent, covers trips with no events).

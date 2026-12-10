@@ -48,7 +48,9 @@ export interface FaceFeatures {
 export type EventType =
   | 'long_blink' | 'microsleep' | 'yawn' | 'head_nod' | 'look_away' | 'face_lost'
   | 'harsh_brake' | 'rapid_accel' | 'sharp_turn' | 'swerve' | 'speeding'
-  | 'alert_raised' | 'alert_cleared' | 'im_ok' | 'rest_suggested' | 'sos';
+  | 'alert_raised' | 'alert_cleared' | 'im_ok' | 'rest_suggested' | 'sos'
+  // added 7 Dec (REQUIREMENTS_ALIGNMENT.md); synced in their own batches for older APIs
+  | 'rash_driving' | 'phone_use' | 'lane_weave' | 'break_reminder';
 
 export interface RiskEvent {
   id: string;                         // UUIDv4, generated on device (idempotency key)
@@ -101,6 +103,7 @@ EventType = Literal[
     'long_blink', 'microsleep', 'yawn', 'head_nod', 'look_away', 'face_lost',
     'harsh_brake', 'rapid_accel', 'sharp_turn', 'swerve', 'speeding',
     'alert_raised', 'alert_cleared', 'im_ok', 'rest_suggested', 'sos',
+    'rash_driving', 'phone_use', 'lane_weave', 'break_reminder',
 ]
 
 class Strict(BaseModel):
@@ -186,13 +189,15 @@ Auth: phones send `X-Device-Key`. Dashboard viewers (fleet manager or family mem
 - **`POST /api/v1/trips/{trip_id}/summary`**: Body `TripSummaryIn` → `{"status": "closed"}`.
 - **`POST /api/v1/sos`**: Body `SosIn` → `{"status": "delivered", "notified": 2}`. Idempotent on `id`.
 - **`POST /api/v1/devices/me/links`**: Body `{"kind": "family" | "fleet", "invite_code": "..."}`. Opt-in link.
-- **`DELETE /api/v1/devices/me`**: Deletes the device and all its data (right to erase).
+- **`PUT /api/v1/devices/me/profile`**: Body `DriverProfileIn` (numbers only: learned baselines, risky hours, 24-hour fatigue and driving histograms, habit rates) → `{"status": "saved"}`. Replaces the last upload. Best effort from the phone.
+- **`DELETE /api/v1/devices/me`**: Deletes the device and all its data, including the learned profile (right to erase).
 
 ### Dashboard endpoints
 - **`GET /api/v1/drivers`** → `list[DriverOverview]`
 - **`GET /api/v1/drivers/{device_id}/trips?limit=20&before=<iso>`** → trips with summaries (keyset pagination)
 - **`GET /api/v1/trips/{trip_id}/events`** → `list[RiskEventIn]` for the trip timeline
 - **`GET /api/v1/drivers/{device_id}/trend?days=30`** → daily `{date, avg_risk, safety_score, events}`
+- **`GET /api/v1/drivers/{device_id}/profile?days=30`** → `DriverProfileOut`: habits per 100 km and per hour, tiredness signs and driving minutes by hour of day (India time), risky hours, safety trend (last 5 vs previous 5 trips), top risks, coaching lines and the phone's learned profile
 - **`GET /api/v1/sos/open`** → open SOS alerts; **`POST /api/v1/sos/{id}/ack`** acknowledges one
 - **`GET /api/v1/sos/stream`** → `text/event-stream` of new SOS alerts (polling every 10 s is the fallback)
 - **`GET /api/v1/hotspots?bbox=minLon,minLat,maxLon,maxLat`** → `list[HotspotCell]`

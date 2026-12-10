@@ -76,11 +76,45 @@ export type EventType =
   | 'sharp_turn'
   | 'swerve'
   | 'speeding'
+  | 'rash_driving'
+  | 'phone_use'
+  | 'lane_weave'
   | 'alert_raised'
   | 'alert_cleared'
   | 'im_ok'
   | 'rest_suggested'
+  | 'break_reminder'
   | 'sos';
+
+/**
+ * Event types the backend has accepted since the first release. Anything else (added later) is
+ * sent in its own batch, and dropped from SOS reasons, so an older API that rejects a new type
+ * can never cause these to be lost.
+ */
+export const LEGACY_EVENT_TYPES: ReadonlySet<EventType> = new Set<EventType>([
+  'long_blink',
+  'microsleep',
+  'yawn',
+  'head_nod',
+  'look_away',
+  'face_lost',
+  'harsh_brake',
+  'rapid_accel',
+  'sharp_turn',
+  'swerve',
+  'speeding',
+  'alert_raised',
+  'alert_cleared',
+  'im_ok',
+  'rest_suggested',
+  'sos',
+]);
+
+/** Which detector found a driving event: the rules, the 1D-CNN, or both. Stays on the phone. */
+export type EventSource = 'rule' | 'model' | 'both';
+
+/** Last night's sleep from the pre-trip check (hours). */
+export type SleepBand = 'lt4' | '4to5' | '5to6' | '6to7' | 'ge7';
 
 export type AlertLevel = 0 | 1 | 2 | 3 | 4;
 
@@ -114,6 +148,8 @@ export interface RiskEvent {
   speedKmh: number | null;
   lat: number | null;
   lon: number | null;
+  /** Driving events only: rule, model or both. Never synced (the API mapper picks its fields). */
+  source?: EventSource;
 }
 
 export interface RiskState {
@@ -136,6 +172,14 @@ export interface TripSummary {
   maxRisk: number;
   counts: Partial<Record<EventType, number>>;
   safetyScore: number;
+  /** Highest tiredness trend of the trip (0–100). Local only: not in the API payload. */
+  tirednessMax?: number;
+  /** Driving events found by the AI driving model alone (the rules missed them). Local only. */
+  modelOnlyEvents?: number;
+  /** This trip against the driver's learned usual (profile/driverProfile.ts). Local only. */
+  usual?: { label: string; trip: number; usual: number; unit: string; worse: boolean }[];
+  /** The driver profile learned from this trip (trip count after it), when it counted. Local only. */
+  learnedTrips?: number;
 }
 
 export type Language = 'en' | 'hi' | 'kn';

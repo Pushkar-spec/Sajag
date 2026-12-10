@@ -1,7 +1,8 @@
-/** Driver list → driver detail (30-day trend, trips) → trip timeline. */
+/** Driver list → driver detail (30-day trend, profile, trips) → trip timeline. */
 import { useState } from 'react';
 import { Api, EVENT_LABELS, timeAgo, type DriverOverview, type Trip } from './api';
 import { SafetyBadge } from './Badge';
+import { ProfilePanel } from './ProfilePanel';
 import { TrendChart } from './TrendChart';
 import { usePoll } from './usePoll';
 
@@ -75,6 +76,9 @@ function DriverDetail({ api, driver, onBack }: { api: Api; driver: DriverOvervie
       <section className="rounded-xl bg-white p-4 shadow">
         <h3 className="font-semibold">Safety score and average risk, last 30 days</h3>
         {trend.data ? <TrendChart points={trend.data} /> : <p className="text-slate-500">Loading…</p>}
+      </section>
+      <section className="rounded-xl bg-white p-4 shadow">
+        <ProfilePanel api={api} deviceId={driver.device_id} />
       </section>
       <div className="grid gap-4 md:grid-cols-2">
         <section className="rounded-xl bg-white p-4 shadow">

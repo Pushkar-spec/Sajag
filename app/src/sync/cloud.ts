@@ -3,8 +3,9 @@
  * device registration / linking from Settings. Without a backend URL nothing leaves the phone.
  */
 import { uuid } from '../lib/math';
-import type { RiskState } from '../types';
-import { ApiClient, ApiError, type SosPayload } from './api';
+import { LEGACY_EVENT_TYPES, type RiskState } from '../types';
+import { riskyHours, type DriverProfile } from '../profile/driverProfile';
+import { ApiClient, ApiError, toApiProfile, type SosPayload } from './api';
 import { idbSyncStore, queueSos, saveSettings, type Settings } from './db';
 import { SyncWorker } from './SyncWorker';
 
@@ -85,6 +86,21 @@ export const telegram = {
   },
 };
 
+/**
+ * Uploads the learned driver profile for the fleet / family dashboard (best effort). An API that
+ * does not have the endpoint yet (404 / 405) is fine: the profile stays on the phone.
+ */
+export async function uploadProfile(s: Settings, p: DriverProfile): Promise<boolean> {
+  const api = clientFor(s);
+  if (!api || p.trips === 0) return false;
+  try {
+    await api.putProfile(toApiProfile(p, riskyHours(p)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Deletes the device and all its data on the server (right to erase), then disconnects. */
 export async function eraseCloudData(s: Settings): Promise<Settings> {
   const api = clientFor(s);
@@ -111,7 +127,8 @@ export async function sendSos(
     id: uuid(),
     trip_id: tripId,
     risk_score: Math.round(Math.min(100, Math.max(0, state.risk))),
-    reasons: state.reasons.slice(0, 20),
+    // Only types every API version accepts: a newer reason must never get an SOS rejected.
+    reasons: state.reasons.filter((r) => LEGACY_EVENT_TYPES.has(r)).slice(0, 20),
     lat: pos.lat,
     lon: pos.lon,
   };

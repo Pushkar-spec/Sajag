@@ -7,12 +7,13 @@ import { DriveSession, type SessionView } from '../engine/DriveSession';
 import { download } from '../sources/SessionRecorder';
 import { EVENT_LABELS } from '../config/i18n';
 import { NO_FACE_WARN_MOVING_MS } from '../config/thresholds';
-import type { Settings } from '../sync/db';
+import { currentSleep, type Settings } from '../sync/db';
 import type { SignalSource } from '../sources/SampleBus';
 import type { ReplaySource } from '../sources/ReplaySource';
 import type { TripSummary } from '../types';
 import { Gauge } from './Gauge';
-import { sendSos, syncNow } from '../sync/cloud';
+import { sendSos, syncNow, uploadProfile } from '../sync/cloud';
+import type { TrendView } from '../fusion/tiredness';
 
 const LEVEL_UI = [
   { label: 'Monitoring', bg: 'bg-slate-900', ring: '#22c55e' },
@@ -51,6 +52,10 @@ export function DriveScreen({
       },
       onTripEnd: () => syncNow(),
       eyeModel: settings.eyeModel !== false,
+      drivingModel: settings.drivingModel !== false,
+      sleep: currentSleep(settings),
+      // Only numbers (baselines, rates, risky hours) go to the cloud; best effort.
+      onProfile: (p) => void uploadProfile(settings, p),
     });
     session.current = s;
     void s.start();
@@ -239,6 +244,7 @@ export function DriveScreen({
             <Bar label="Fatigue" value={snap?.fatigue ?? 0} />
             <Bar label="Driving" value={snap?.driving ?? 0} />
           </div>
+          {snap && <Tiredness trend={snap.tiredness} />}
           <div className="flex w-full items-center justify-between rounded-xl bg-black/30 p-3">
             <div>
               <div className="text-3xl font-bold">
@@ -328,6 +334,28 @@ function Bar({ label, value }: { label: string; value: number }) {
   );
 }
 
+const TREND_UI = {
+  fresh: { text: 'Fresh', cls: 'bg-emerald-500/20 text-emerald-200' },
+  tiring: { text: 'Getting tired', cls: 'bg-amber-500/30 text-amber-100' },
+  tired: { text: 'Tired: take a break', cls: 'bg-red-500/40 text-red-50' },
+};
+
+/** Slow layer: how tired the driver is getting over the trip, and when the next break is due. */
+function Tiredness({ trend }: { trend: TrendView }) {
+  const ui = TREND_UI[trend.label];
+  return (
+    <div className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-sm ${ui.cls}`}>
+      <span className="font-semibold">
+        {ui.text} <span className="font-normal opacity-80">({Math.round(trend.value)})</span>
+      </span>
+      <span className="text-xs opacity-90">
+        Driving {Math.round(trend.sinceBreakMin)} min ·{' '}
+        {trend.nextBreakMin <= 0 ? 'break due now' : `break in ${Math.round(trend.nextBreakMin)} min`}
+      </span>
+    </div>
+  );
+}
+
 function DebugPanel({ view }: { view: SessionView }) {
   const f = view.face;
   const s = view.snapshot;
@@ -352,6 +380,19 @@ function DebugPanel({ view }: { view: SessionView }) {
         {view.eyeModel.threshold != null ? ` ≥${view.eyeModel.threshold.toFixed(2)}` : ' (rules only)'}
         {view.eyeModel.latencyMs ? ` ${view.eyeModel.latencyMs} ms` : ''}
       </span>
+      <span className="col-span-3">
+        driving AI {view.drivingModel.status}
+        {view.drivingModel.latencyMs ? ` ${view.drivingModel.latencyMs} ms` : ''} · windows{' '}
+        {s?.drivingModel.windows ?? 0} · confirmed {s?.drivingModel.confirmed ?? 0} · AI-only{' '}
+        {s?.drivingModel.modelOnly ?? 0}
+      </span>
+      {s && (
+        <span className="col-span-3">
+          tiredness {Math.round(s.tiredness.value)} = signs {Math.round(s.tiredness.parts.signs)} + break{' '}
+          {Math.round(s.tiredness.parts.breakTime)} + clock {s.tiredness.parts.clock} + sleep{' '}
+          {s.tiredness.parts.sleep} + PERCLOS {Math.round(s.tiredness.parts.perclos)}
+        </span>
+      )}
     </div>
   );
 }

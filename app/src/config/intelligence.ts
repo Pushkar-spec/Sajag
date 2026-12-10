@@ -9,6 +9,11 @@
  *
  * Change log:
  * - 2026-12-10: initial placeholders from SAJAG_ADVANCED_DRIVER_INTELLIGENCE_SPEC.md §3.3.
+ * - 2026-12-10: tuned on SIMULATED drivers (tuning seeds only; results reported on held-out seeds,
+ *   docs/evaluation/advanced_intelligence_sim.md): trend warning 60 → 50, clear 45 → 35,
+ *   indicator 0.5 → 0.4, blink-length scale 150 → 100 ms, event counts as Poisson z-scores, trip
+ *   reference window; baseline compares trip trimmed means against day-to-day spread, insight
+ *   z 2 → 2.5. Still not validated on real drives.
  */
 
 /** Appendix A: each capability can be switched off on its own. All default to off. */
@@ -46,8 +51,8 @@ export const intelligenceConfig = {
     maxSamplesPerTripPerMetric: 150,
     /** The median may move at most this many scaled MADs per trip. */
     maxMedianShiftMads: 1,
-    /** A deviation is shown only at |z| ≥ this, in the metric's risk direction. */
-    insightMinAbsZ: 2,
+    /** A deviation is shown only at |z| ≥ this, in the metric's risk direction (2 → 2.5 after simulation). */
+    insightMinAbsZ: 2.5,
     /** Gravity direction change between trips above this = phone remounted: motion metrics restart. */
     remountAngleDeg: 20,
     /** Open-eye EAR sampling rate while learning (saves memory, avoids near-duplicate frames). */
@@ -75,9 +80,10 @@ export const intelligenceConfig = {
     minCoverage: 0.7,
     /** Independent indicator groups needed (F slope does not count: it is built from the others). */
     minIndicators: 2,
-    warningThreshold: 60,
+    /** 2026-12-10: 60 → 50 after the simulation sweep (tuning seeds only; see docs/evaluation). */
+    warningThreshold: 50,
     /** Hysteresis: the trend clears below this for clearHoldMs. */
-    clearThreshold: 45,
+    clearThreshold: 35,
     clearHoldMs: 60_000,
     /** Score must stay ≥ warningThreshold this long before "worsening". */
     persistenceMs: 60_000,
@@ -85,20 +91,26 @@ export const intelligenceConfig = {
     persistentAfterMs: 5 * 60_000,
     /** Minimum gap between two spoken trend prompts. */
     cooldownMs: 10 * 60_000,
-    /** An indicator group counts as present at a normalised value ≥ this. */
-    indicatorMin: 0.5,
+    /** An indicator counts as present at a normalised value ≥ this (0.5 → 0.4 after the sweep). */
+    indicatorMin: 0.4,
     /**
      * Normalisation: the change (recent 5 min minus the 10 min before) that maps to 1.0.
      * Placeholders, not validated.
      */
     scales: {
       perclosIncrease: 0.08,
-      longBlinkRateIncreasePerMin: 0.4,
-      yawnRateIncreasePerMin: 0.4,
-      nodRateIncreasePerMin: 0.3,
-      blinkDurationIncreaseMs: 150,
+      blinkDurationIncreaseMs: 100,
       fatigueSlopePerMin: 2,
     },
+    /**
+     * Event counts (long blinks, yawns, nods) are small and noisy, so a rise is measured as a
+     * Poisson z-score of the recent count against the rate in the prior window:
+     * z = (k − e) / √(e + 1), e = (k_prior + 0.5) / T_prior × T_recent. It maps to 0 at
+     * countZStart and to 1 at countZFull (2026-12-10: simulation showed raw rate differences
+     * fired on chance clusters of 2–3 events in alert drivers).
+     */
+    countZStart: 1,
+    countZFull: 3,
     /** Group weights. Correlated eye signals share one group (max inside the group). */
     weights: {
       eye: 0.45,

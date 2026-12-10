@@ -18,9 +18,26 @@ const C = intelligenceConfig.fatigueTrend;
 
 const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
 
+/**
+ * Rise of an event count in the recent window over the prior window's rate, as a Poisson z-score
+ * mapped to 0–1. Chance clusters of 2–3 events against a quiet prior stay below 1.
+ */
+export function countRise(
+  perMinRecent: number,
+  minRecent: number,
+  perMinPrior: number,
+  minPrior: number,
+): number {
+  if (minRecent <= 0 || minPrior <= 0) return 0;
+  const k = perMinRecent * minRecent;
+  const expected = ((perMinPrior * minPrior + 0.5) / minPrior) * minRecent;
+  const z = (k - expected) / Math.sqrt(expected + 1);
+  return clamp01((z - C.countZStart) / (C.countZFull - C.countZStart));
+}
+
 export interface TrendEvidence {
   score: number;
-  /** Independent indicator groups present (eye, yawn, nod). The F slope never counts here. */
+  /** Indicators present (eye_closure, blink_duration, yawn, nod). The F slope never counts here. */
   indicators: string[];
   /** Normalised value per group (null = unavailable). */
   groups: Record<'eye' | 'yawn' | 'nod' | 'scoreSlope', number | null>;
@@ -40,18 +57,25 @@ export function trendEvidence(
   personalBlinkZ: number | null,
 ): TrendEvidence {
   const s = C.scales;
-  const eyeParts: number[] = [];
+  const mR = recent.lengthMs / 60_000;
+  const mP = prior.lengthMs / 60_000;
+  // Eye closure time: PERCLOS and long blinks measure the same closed-eye time.
+  const closureParts: number[] = [countRise(recent.longBlinksPerMin, mR, prior.longBlinksPerMin, mP)];
   if (recent.perclosMean != null && prior.perclosMean != null)
-    eyeParts.push(clamp01((recent.perclosMean - prior.perclosMean) / s.perclosIncrease));
-  eyeParts.push(clamp01((recent.longBlinksPerMin - prior.longBlinksPerMin) / s.longBlinkRateIncreasePerMin));
+    closureParts.push(clamp01((recent.perclosMean - prior.perclosMean) / s.perclosIncrease));
+  // Normal blink length (blinks < 1 s only, so no long blink is counted twice).
+  const blinkParts: number[] = [];
   if (recent.blinkMedianMs != null && prior.blinkMedianMs != null)
-    eyeParts.push(clamp01((recent.blinkMedianMs - prior.blinkMedianMs) / s.blinkDurationIncreaseMs));
-  // A personal deviation only adds evidence at |z| ≥ 2 in the risky direction (longer blinks).
-  if (personalBlinkZ != null && personalBlinkZ >= 2) eyeParts.push(clamp01((personalBlinkZ - 1) / 3));
+    blinkParts.push(clamp01((recent.blinkMedianMs - prior.blinkMedianMs) / s.blinkDurationIncreaseMs));
+  // A personal deviation only adds evidence at z ≥ 2 in the risky direction (longer blinks).
+  if (personalBlinkZ != null && personalBlinkZ >= 2) blinkParts.push(clamp01((personalBlinkZ - 1) / 3));
+  const closure = Math.max(...closureParts);
+  const blink = blinkParts.length ? Math.max(...blinkParts) : null;
   const groups: TrendEvidence['groups'] = {
-    eye: eyeParts.length ? Math.max(...eyeParts) : null,
-    yawn: clamp01((recent.yawnsPerMin - prior.yawnsPerMin) / s.yawnRateIncreasePerMin),
-    nod: clamp01((recent.nodsPerMin - prior.nodsPerMin) / s.nodRateIncreasePerMin),
+    // In the SCORE the correlated eye signals share one group (their maximum): no double counting.
+    eye: Math.max(closure, blink ?? 0),
+    yawn: countRise(recent.yawnsPerMin, mR, prior.yawnsPerMin, mP),
+    nod: countRise(recent.nodsPerMin, mR, prior.nodsPerMin, mP),
     scoreSlope:
       recent.fatigueSlopePerMin == null ? null : clamp01(recent.fatigueSlopePerMin / s.fatigueSlopePerMin),
   };
@@ -62,7 +86,15 @@ export function trendEvidence(
     num += C.weights[g] * v;
     den += C.weights[g];
   }
-  const indicators = (['eye', 'yawn', 'nod'] as const).filter((g) => (groups[g] ?? 0) >= C.indicatorMin);
+  // As INDICATORS, eye-closure time and normal blink length are separate measurements
+  // (2026-12-10: yawns and nods were too sparse in 5 minutes to serve as the second sign).
+  const parts: [string, number | null][] = [
+    ['eye_closure', closure],
+    ['blink_duration', blink],
+    ['yawn', groups.yawn],
+    ['nod', groups.nod],
+  ];
+  const indicators = parts.filter(([, v]) => (v ?? 0) >= C.indicatorMin).map(([k]) => k);
   return { score: den > 0 ? (100 * num) / den : 0, indicators, groups, recent, prior };
 }
 
@@ -95,6 +127,12 @@ export class FatigueTrendEngine {
   private elevatedSince: number | null = null;
   private belowSince: number | null = null;
   private lastPromptT = -Infinity;
+  /**
+   * The trip's own reference: the first prior window with enough coverage, frozen. Comparing
+   * with it as well as with the sliding prior window catches a slow rise that a sliding window
+   * would absorb (2026-12-10 simulation: the sliding prior "caught up" with gradual fatigue).
+   */
+  reference: WindowFeatures | null = null;
 
   /** Re-evaluates the trend at session time t. Returns a transition when the status changed. */
   update(t: number, personalBlinkZ: number | null = null): TrendTransition | null {
@@ -114,7 +152,10 @@ export class FatigueTrendEngine {
       this.elevatedSince = null;
       this.belowSince = null;
     } else {
-      ev = trendEvidence(recent, prior, personalBlinkZ);
+      this.reference ??= prior;
+      const vsPrior = trendEvidence(recent, prior, personalBlinkZ);
+      const vsRef = trendEvidence(recent, this.reference, personalBlinkZ);
+      ev = vsRef.score > vsPrior.score ? vsRef : vsPrior;
       const elevated = ev.score >= C.warningThreshold && ev.indicators.length >= C.minIndicators;
       if (prev === 'insufficient_data' || prev === 'stable') {
         next = 'stable';

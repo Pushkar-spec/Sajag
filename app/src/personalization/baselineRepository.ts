@@ -27,9 +27,16 @@ export function validateProfile(x: unknown): PersonalBaselineProfile | null {
     const mm = m as Record<string, unknown>;
     if (!isNum(mm.median) || !isNum(mm.mad) || !isNum(mm.sampleCount) || !isNum(mm.tripCount)) return null;
     if (!isNumOrNull(mm.p10) || !isNumOrNull(mm.p90)) return null;
+    if (mm.center != null && !isNum(mm.center)) return null;
   }
   for (const [k, v] of Object.entries(p.samples as Record<string, unknown>)) {
     if (!known.has(k) || !Array.isArray(v) || !v.every(isNum)) return null;
+  }
+  if (p.tripCenters != null) {
+    if (typeof p.tripCenters !== 'object') return null;
+    for (const [k, v] of Object.entries(p.tripCenters as Record<string, unknown>)) {
+      if (!known.has(k) || !Array.isArray(v) || !v.every(isNum)) return null;
+    }
   }
   if (!Array.isArray(p.qualityNotes)) return null;
   return x as PersonalBaselineProfile;

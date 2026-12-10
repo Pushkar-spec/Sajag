@@ -18,7 +18,7 @@ import { evaluateContext, type ContextResult } from '../context/contextEngine';
 import { FatigueTrendEngine, type TrendTransition } from '../fatigue/trendEngine';
 import { computeStatus, deviations, liveZ, type TripLearning } from '../personalization/baselineEngine';
 import { tripGate } from '../personalization/eligibility';
-import { median } from '../personalization/robustStats';
+import { trimmedMean } from '../personalization/robustStats';
 import { TripCollector } from '../personalization/tripCollector';
 import type { FaceState } from '../pipeline/face/episodes';
 import type {
@@ -250,7 +250,7 @@ export class IntelligenceHub {
     if (!this.flags.personalizedBaseline || !this.trend) return null;
     const recent = this.trend.windows.blinks.filter((b) => b.t > t - TR.shortWindowMs).map((b) => b.ms);
     if (recent.length < 10) return null;
-    return liveZ(this.deps.baseline, 'blink_duration_ms', median(recent), now);
+    return liveZ(this.deps.baseline, 'blink_duration_ms', trimmedMean(recent), recent.length, now);
   }
 
   // ---------------------------------------------------------------- outputs

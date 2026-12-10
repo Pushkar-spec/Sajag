@@ -149,7 +149,8 @@ describe('fatigue trend', () => {
     const b = trendEvidence({ ...base, perclosMean: 0.2, longBlinksPerMin: 2, blinkMedianMs: 600 }, prior, 4);
     expect(a.groups.eye).toBe(1);
     expect(b.score).toBe(a.score);
-    expect(b.indicators).toEqual(['eye']);
+    // ...but as indicators, eye-closure time and normal blink length are separate measurements.
+    expect(b.indicators).toEqual(['eye_closure', 'blink_duration']);
   });
 
   it('missing PERCLOS is left out, not read as zero', () => {

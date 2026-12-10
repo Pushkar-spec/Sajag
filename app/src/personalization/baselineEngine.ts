@@ -21,7 +21,32 @@ import type {
   Vec3,
 } from '../types';
 import { METRICS, METRIC_IDS, MOTION_METRICS, type MetricId } from './metrics';
-import { mad, median, quantile, robustZ, MAD_SCALE, thin } from './robustStats';
+import { mad, median, quantile, MAD_SCALE, thin, trimmedMean } from './robustStats';
+
+/** Trip medians kept per metric. */
+const MAX_TRIP_CENTERS = 30;
+/** Asymptotic efficiency factor of the median (its standard error ≈ 1.2533 σ / √n). */
+const MEDIAN_SE = 1.2533;
+
+/**
+ * Scale for comparing a trip's MEDIAN with the baseline: the larger of the day-to-day spread of
+ * past trip medians and the sampling error of a median of n samples, floored at the metric's
+ * epsilon. Using the spread of single samples here would make real changes invisible; using only
+ * the sampling error would flag ordinary day-to-day variation.
+ */
+export function comparisonScale(
+  base: PersonalMetricBaseline,
+  tripCenters: number[] | undefined,
+  n: number,
+  m: MetricId,
+): number {
+  const sampling = (MAD_SCALE * base.mad * MEDIAN_SE) / Math.sqrt(Math.max(1, n));
+  const tm = tripCenters ?? [];
+  const daily = tm.length >= P.minEligibleTrips ? MAD_SCALE * (mad(tm) ?? 0) : 0;
+  return Math.max(sampling, daily, METRICS[m].madEpsilon);
+}
+
+const clipZ = (z: number) => Math.max(-P.robustZClip, Math.min(P.robustZClip, z));
 
 const P = intelligenceConfig.personalization;
 const DAY_MS = 24 * 3600_000;
@@ -38,6 +63,7 @@ export function createProfile(driverLocalId: string, profileId: string, now: Dat
     status: 'collecting',
     metrics: {},
     samples: {},
+    tripCenters: {},
     eligibleTripCount: 0,
     excludedTripCount: 0,
     lastEligibleTripAt: null,
@@ -84,6 +110,7 @@ export function mergeTrip(prev: PersonalBaselineProfile, trip: TripLearning): Pe
     ...prev,
     metrics: { ...prev.metrics },
     samples: { ...prev.samples },
+    tripCenters: { ...(prev.tripCenters ?? {}) },
     qualityNotes: [...prev.qualityNotes],
   };
   const iso = trip.now.toISOString();
@@ -105,6 +132,7 @@ export function mergeTrip(prev: PersonalBaselineProfile, trip: TripLearning): Pe
     for (const m of MOTION_METRICS) {
       delete p.metrics[m];
       delete p.samples[m];
+      delete p.tripCenters![m];
     }
     note(p, `Phone mount changed on ${iso.slice(0, 10)}: driving metrics restarted.`);
   }
@@ -117,13 +145,18 @@ export function mergeTrip(prev: PersonalBaselineProfile, trip: TripLearning): Pe
       -P.reservoirSize,
     );
     p.samples[m] = reservoir;
+    if (fresh.length >= METRICS[m].minTripSamples)
+      p.tripCenters![m] = [...(p.tripCenters![m] ?? []), trimmedMean(fresh)!].slice(-MAX_TRIP_CENTERS);
     const old = p.metrics[m];
     let med = median(reservoir)!;
+    let center = trimmedMean(reservoir)!;
     const spread = mad(reservoir)!;
-    // Bounded update: one trip cannot drag a settled median far (§4.5 "online update").
+    // Bounded update: one trip cannot drag a settled baseline far (§4.5 "online update").
     if (old && old.sampleCount >= METRICS[m].minSamples) {
       const step = P.maxMedianShiftMads * Math.max(MAD_SCALE * old.mad, METRICS[m].madEpsilon);
-      med = Math.min(old.median + step, Math.max(old.median - step, med));
+      const bound = (prevV: number, v: number) => Math.min(prevV + step, Math.max(prevV - step, v));
+      med = bound(old.median, med);
+      center = bound(old.center ?? old.median, center);
     }
     const tripCount = (old?.tripCount ?? 0) + 1;
     const stat: PersonalMetricBaseline = {
@@ -131,6 +164,7 @@ export function mergeTrip(prev: PersonalBaselineProfile, trip: TripLearning): Pe
       sampleCount: reservoir.length,
       tripCount,
       median: med,
+      center,
       mad: spread,
       p10: quantile(reservoir, 0.1),
       p90: quantile(reservoir, 0.9),
@@ -168,8 +202,10 @@ export function deviations(
     const base = p.metrics[m];
     const values = current[m] ?? [];
     if (!base || base.quality === 'low' || values.length < METRICS[m].minTripSamples) continue;
-    const value = median(values)!;
-    const z = robustZ(value, base.median, base.mad, METRICS[m].madEpsilon, P.robustZClip);
+    const value = trimmedMean(values)!;
+    const z = clipZ(
+      (value - (base.center ?? base.median)) / comparisonScale(base, p.tripCenters?.[m], values.length, m),
+    );
     const def = METRICS[m];
     const outside =
       base.p10 != null &&
@@ -183,6 +219,7 @@ export function deviations(
       metric: m,
       currentValue: value,
       baselineMedian: base.median,
+      baselineCenter: base.center ?? base.median,
       baselineP10: base.p10,
       baselineP90: base.p90,
       robustZScore: Math.round(z * 100) / 100,
@@ -194,15 +231,16 @@ export function deviations(
   return out;
 }
 
-/** Robust z of one live value against a high-quality metric, or null if not usable. */
+/** Robust z of a live centre (trimmed mean) of n samples against a high-quality metric, or null if not usable. */
 export function liveZ(
   p: PersonalBaselineProfile | null,
   m: MetricId,
   value: number | null,
+  n: number,
   now: Date,
 ): number | null {
   if (!p || value == null || computeStatus(p, now) !== 'active') return null;
   const base = p.metrics[m];
   if (!base || base.quality !== 'high') return null;
-  return robustZ(value, base.median, base.mad, METRICS[m].madEpsilon, P.robustZClip);
+  return clipZ((value - (base.center ?? base.median)) / comparisonScale(base, p.tripCenters?.[m], n, m));
 }

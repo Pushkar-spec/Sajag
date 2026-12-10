@@ -39,7 +39,7 @@ export function TripInsights({ intel }: { intel: TripIntelligence }) {
                   <li key={d.metric}>
                     {METRICS[m].insight}{' '}
                     <span className="text-slate-400">
-                      (this trip {fmt(m, d.currentValue)}, usual {fmt(m, d.baselineMedian)})
+                      (this trip {fmt(m, d.currentValue)}, usual {fmt(m, d.baselineCenter)})
                     </span>
                   </li>
                 );

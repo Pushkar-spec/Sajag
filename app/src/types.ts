@@ -163,6 +163,8 @@ export interface PersonalMetricBaseline {
   /** Eligible trips that contributed to this metric. */
   tripCount: number;
   median: number;
+  /** 20 %-trimmed mean: the centre trips are compared with (see robustStats.trimmedMean). */
+  center: number;
   mad: number;
   p10: number | null;
   p90: number | null;
@@ -184,6 +186,11 @@ export interface PersonalBaselineProfile {
   metrics: Record<string, PersonalMetricBaseline>;
   /** Bounded sample reservoir per metric. Stays on the phone. */
   samples: Record<string, number[]>;
+  /**
+   * Centre (trimmed mean) of each eligible trip, per metric (newest last, capped). Their spread
+   * is the day-to-day variation a new trip is compared against.
+   */
+  tripCenters?: Record<string, number[]>;
   eligibleTripCount: number;
   excludedTripCount: number;
   lastEligibleTripAt: string | null;
@@ -196,6 +203,8 @@ export interface PersonalDeviation {
   metric: string;
   currentValue: number;
   baselineMedian: number;
+  /** The centre the z-score is measured from (trimmed mean). */
+  baselineCenter: number;
   baselineP10: number | null;
   baselineP90: number | null;
   robustZScore: number;

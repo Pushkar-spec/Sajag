@@ -2,7 +2,7 @@
 
 Implementation notes for [`specs/ADVANCED_DRIVER_INTELLIGENCE_SPEC.md`](specs/ADVANCED_DRIVER_INTELLIGENCE_SPEC.md) (v1.0, 10 Dec 2026). That spec is the requirement; this file records what was built, the decisions taken, and what is **not** yet known.
 
-> **Status (10 Dec 2026):** implemented behind four feature flags, **all off by default**. Unit, scenario and engine-integration tests pass. **No capability has been validated on real driving data**: every threshold and weight in `app/src/config/intelligence.ts` is a placeholder. Do not present any accuracy, lead time or false-alarm figure for these features until it has been measured on held-out drivers.
+> **Status (10 Dec 2026):** implemented behind four feature flags, **all off by default**. Unit, scenario and engine-integration tests pass, and a simulation evaluation on 100 held-out simulated drivers is in [`evaluation/advanced_intelligence_sim.md`](evaluation/advanced_intelligence_sim.md) (trend: 86/100 fatiguing drivers warned a median 3.1 min before severe fatigue, 0 warnings in 66.7 h of alert driving; baseline: 1/100 false insights, 94/100 drowsier trips flagged; about 1 µs added per frame). **None of this is validated on real driving data.** Present simulation figures only as simulation figures.
 
 ## 1. What exists
 
@@ -64,7 +64,7 @@ For a demo, the trend needs **about 10 minutes** of face data before it can say 
 
 ## 5. Not done / open
 
-- Thresholds, weights and scales are unvalidated. Spec Phase 5 (held-out evaluation, ablations, lead time, false warnings per hour, battery) has not been run.
+- Thresholds were tuned on simulated drivers only. Spec Phase 5 on real labelled replays (lead time, false warnings per hour, battery on a phone) has not been run.
 - `scripts/evaluate_replay.py` does not yet compute trend lead time from the new `trend` array.
 - Hindi `trend_rest` text needs review by a native speaker; Kannada falls back to English as before.
 - Swift / iOS TrueDepth branch is separate and untouched.

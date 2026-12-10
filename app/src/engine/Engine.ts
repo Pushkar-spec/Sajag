@@ -34,7 +34,21 @@ import {
 } from '../pipeline/motion/events';
 import { createSpeedingState, stepSpeeding, type SpeedingState } from '../pipeline/speed/speeding';
 import { AlertLadder, type LadderAction, type OverrideKind } from '../alerts/ladder';
-import { Agreement, DrivingScore, fatigueScore, isNight, riskScore } from '../fusion/scores';
+import {
+  Agreement,
+  DrivingScore,
+  fatigueScore,
+  isNight,
+  riskScore,
+  riskScoreWithMultiplier,
+} from '../fusion/scores';
+import {
+  IntelligenceHub,
+  type IntelligenceDeps,
+  type IntelligenceSnapshot,
+} from '../intelligence/IntelligenceHub';
+import type { TripIntelligence } from '../intelligence/tripIntelligence';
+import type { TripLearning } from '../personalization/baselineEngine';
 import { buildSummary } from '../fusion/tripSummary';
 import type {
   AlertLevel,
@@ -56,7 +70,15 @@ export interface EngineDeps {
   /** Maps a session time to wall-clock time (night factor, ISO timestamps). */
   wallClock: (t: number) => Date;
   /** Returns the current road limit in km/h for a position, or null if unknown yet. */
-  speedLimit?: (lat: number, lon: number) => { limitKmh: number; advisory: boolean } | null;
+  speedLimit?: (
+    lat: number,
+    lon: number,
+  ) => { limitKmh: number; advisory: boolean; roadClass?: string | null } | null;
+  /**
+   * Advanced intelligence (docs/ADVANCED_INTELLIGENCE.md). Absent or all flags off: the engine
+   * behaves exactly as before.
+   */
+  intelligence?: IntelligenceDeps;
   onEvent?: (e: RiskEvent) => void;
   onAction?: (a: LadderAction, state: RiskState) => void;
   onForwardLearned?: (forwardPhone: [number, number, number]) => void;
@@ -79,6 +101,8 @@ export interface EngineSnapshot extends RiskState {
   position: { lat: number | null; lon: number | null };
   /** How long the face has been out of view (0 when it is visible). */
   noFaceMs: number;
+  /** Advanced intelligence diagnostics (null when every flag is off). */
+  intelligence: IntelligenceSnapshot | null;
 }
 
 const ALERT_TYPES = new Set<EventType>(['alert_raised', 'alert_cleared', 'im_ok', 'rest_suggested', 'sos']);
@@ -130,12 +154,19 @@ export class Engine {
   private faceCueT = -Infinity;
   private state: RiskState;
   mode: 'full' | 'basic' = 'basic';
+  /** Advanced intelligence: observes the detectors; never changes a level (null = all off). */
+  readonly intel: IntelligenceHub | null;
 
   constructor(private readonly deps: EngineDeps) {
     this.tripId = deps.tripId ?? uuid();
     this.newId = deps.newId ?? uuid;
     this.axis = createAxisState(deps.profile.gravityPhone, deps.profile.forwardPhone);
     this.state = { t: 0, fatigue: 0, driving: 0, risk: 0, level: 0, reasons: [], mode: this.mode };
+    const flags = deps.intelligence?.flags;
+    this.intel =
+      deps.intelligence && flags && Object.values(flags).some(Boolean)
+        ? new IntelligenceHub(deps.intelligence, deps.profile, !!deps.replay, deps.wallClock)
+        : null;
   }
 
   // ------------------------------------------------------------------ inputs
@@ -155,9 +186,16 @@ export class Engine {
         if ((this.speedKmh ?? 0) > T.OVERRIDE_MICROSLEEP_MIN_KMH) this.pendingNewMicrosleep = true;
       }
       this.record(e);
+      this.intel?.onDetectorEvent(e, isNew);
     }
+    this.intel?.onFace(f, this.face);
     this.stepNoFace(f);
     this.tick(true);
+  }
+
+  /** Mean camera-frame brightness 0–255 (context explanation only). */
+  handleLuma(t: number, luma: number) {
+    this.intel?.onLuma(t, luma);
   }
 
   /**
@@ -205,11 +243,13 @@ export class Engine {
       this.driving.add(e.t + e.durationMs, pointsFor(e.type, e.severity * T.SEVERITY_MAX_SCALE));
       this.record(e);
     }
+    this.intel?.onMotion(s.t, s.accG, this.motion.last, this.speedKmh, this.axis.forwardLearned);
     this.tick(false);
   }
 
   handleGeo(g: GeoSample) {
     this.advance(g.t);
+    this.intel?.onGeo(g);
     if (g.accuracyM > T.GPS_MAX_ACCURACY_M) {
       this.tick(false);
       return;
@@ -227,7 +267,11 @@ export class Engine {
     if (this.lastGeoT != null && (g.speedKmh ?? 0) > T.PARKED_SPEED_KMH)
       this.drivingMs += g.t - this.lastGeoT;
     this.lastGeoT = g.t;
-    if (hasPos) this.limit = this.deps.speedLimit?.(g.lat, g.lon) ?? this.limit;
+    if (hasPos) {
+      const fresh = this.deps.speedLimit?.(g.lat, g.lon) ?? null;
+      this.limit = fresh ?? this.limit;
+      this.intel?.onLimit(g.t, fresh);
+    }
     const sp = stepSpeeding(this.speeding, g.t, g.speedKmh, this.limit?.limitKmh ?? null, this.newId);
     this.driving.add(g.t, sp.points);
     for (const e of sp.events) this.record(e);
@@ -282,10 +326,16 @@ export class Engine {
       t,
     });
     const D = this.driving.value(t);
-    const R = riskScore(F, D, {
-      night: isNight(this.deps.wallClock(t).getHours()),
-      drivingMs: this.drivingMs,
-    });
+    // Context on: the context engine applies the night / long-trip factors (once, with reasons).
+    // Off, or if it failed: the existing formula, unchanged.
+    const m = this.intel?.contextEnabled ? this.intel.riskMultiplier(t) : null;
+    const R =
+      m != null
+        ? riskScoreWithMultiplier(F, D, m)
+        : riskScore(F, D, {
+            night: isNight(this.deps.wallClock(t).getHours()),
+            drivingMs: this.drivingMs,
+          });
     this.recent = this.recent.filter((r) => t - r.t <= REASON_WINDOW_MS);
     const reasons = [...new Set(this.recent.map((r) => r.type))];
     // An episode already raising F can be a tick ahead of its event: name it in the reasons
@@ -333,6 +383,21 @@ export class Engine {
     if (this.pendingNoFaceMs != null && this.ladder.level < 4 && !cueSaidIt)
       actions.push({ kind: 'face_missing', ms: Math.round(this.pendingNoFaceMs) });
     this.pendingNoFaceMs = null;
+    // Fatigue trend: evidence only. A rest prompt is spoken only when nothing louder is going on
+    // (L0/L1, not parked); it never changes the level, the score or the SOS path.
+    const tr = this.intel?.trendTick(
+      t,
+      st.fatigue,
+      perclosCoverageMs(this.face) >= T.PERCLOS_MIN_COVERAGE_MS ? perclos(this.face) : null,
+    );
+    const parkedNow = this.speedKmh != null && this.speedKmh < T.PARKED_SPEED_KMH;
+    if (
+      tr?.prompt &&
+      (tr.to === 'worsening' || tr.to === 'persistent') &&
+      this.ladder.level <= 1 &&
+      !parkedNow
+    )
+      actions.push({ kind: 'trend_warning', status: tr.to });
     this.riskSum += st.risk;
     this.riskSamples += 1;
     this.maxRisk = Math.max(this.maxRisk, st.risk);
@@ -397,6 +462,14 @@ export class Engine {
         motion_only: e.shadow.motion.entries,
         fusion: e.shadow.fusion.entries,
       },
+      /** Fatigue-trend status changes (empty when the trend is off), for lead-time evaluation. */
+      trend: (this.intel?.trendTransitions() ?? []).map((x) => ({
+        t: Math.round(x.t),
+        from: x.from,
+        to: x.to,
+        score: x.score,
+        indicators: x.indicators,
+      })),
     };
   }
   private lastAgree = false;
@@ -480,11 +553,17 @@ export class Engine {
       distanceKm: this.distanceM / 1000,
       position: { lat: this.lat, lon: this.lon },
       noFaceMs: this.noFaceMs(),
+      intelligence: this.intel?.snapshot() ?? null,
     };
   }
 
   allEvents(): RiskEvent[] {
     return [...this.events.values()];
+  }
+
+  /** Trip-end intelligence record and baseline learning (null when every flag is off). */
+  finishIntelligence(): { record: TripIntelligence; learning: TripLearning | null } | null {
+    return this.intel?.finish(this.tripId, this.t, this.drivingMs) ?? null;
   }
 
   /** Ends the trip: flushes held-back events and returns the summary. */

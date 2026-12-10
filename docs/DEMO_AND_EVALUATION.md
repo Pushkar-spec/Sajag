@@ -99,6 +99,14 @@ What we expect to show, and must confirm with data: fusion cuts false alarms on 
 
 The last row doubles as the **privacy proof**: show the network log during the demo.
 
+### E5 · Advanced intelligence (beta, not yet run)
+Run each flag off/on over the same replays (ablation, spec §11 Phase 5) with a driver-level held-out split:
+- Fatigue trend: warning lead time before a labelled severe fatigue event, and trend warnings per driving hour on normal replays. The replay `report.json` now carries a `trend` array of status changes with session times.
+- Personal baseline: false alerts per hour and event recall vs generic thresholds (it does not change alerts today, so this measures insights only).
+- Context: confirm identical R with context on vs off (automated in `intelligence/__tests__`) and context availability per trip.
+- Adaptive delivery: repeat-alert rate and acknowledgement latency from `alert_history`.
+Report "not measured" until done; do not quote targets as results.
+
 ---
 
 ## 5. The 3-Minute Live Pitch Demo

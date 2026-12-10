@@ -42,6 +42,15 @@ export function normalize(a: Vec3): Vec3 {
   return n > 1e-9 ? scale(a, 1 / n) : [0, 0, 0];
 }
 
+/** Angle between two vectors in degrees (0 if either is zero-length). */
+export function angleDeg(a: Vec3, b: Vec3): number {
+  const na = norm(a);
+  const nb = norm(b);
+  if (na < 1e-9 || nb < 1e-9) return 0;
+  const c = Math.max(-1, Math.min(1, dot(a, b) / (na * nb)));
+  return (Math.acos(c) * 180) / Math.PI;
+}
+
 /** Great-circle distance in metres. */
 export function haversineM(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6_371_000;

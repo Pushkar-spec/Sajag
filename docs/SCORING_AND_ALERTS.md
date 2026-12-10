@@ -133,6 +133,8 @@ long_trip = 1.10 after 2 h of continuous driving
 
 Examples: F = 60, D = 0 → R = 60. F = 60, D = 60 → R = 90 ("a sleepy driver who is also swerving is an emergency").
 
+The night and long-trip factors are defined once in `fusion/scores.ts` (`nightFactor`, `longTripFactor`). With the beta *context* flag on, the context engine applies the same two factors (with explanations); the values do not change and context can never lower R. See `ADVANCED_INTELLIGENCE.md`.
+
 **Agreement** (from the deck's risk table: "both signals must agree before an alarm"):
 `agree = F ≥ 40 AND D ≥ 30` at any point in the last 30 s.
 

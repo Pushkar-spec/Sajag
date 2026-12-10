@@ -4,7 +4,16 @@
  * the user and never stored here. `sent` / `synced` flags drive the offline sync queue.
  */
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { CalibrationProfile, Language, RiskEvent, TripSummary } from '../types';
+import type {
+  AlertDeliveryRecord,
+  CalibrationProfile,
+  Language,
+  PersonalBaselineProfile,
+  RiskEvent,
+  TripSummary,
+} from '../types';
+import type { SajagFeatureFlags } from '../config/intelligence';
+import type { TripIntelligence } from '../intelligence/tripIntelligence';
 import type { LimitCache, SpeedLimit } from '../pipeline/speed/speedLimit';
 import type { SosPayload } from './api';
 import type { SyncStore } from './SyncWorker';
@@ -29,6 +38,13 @@ export interface Settings {
   backendUrl?: string | null;
   deviceId?: string | null;
   deviceKey?: string | null;
+  /** Advanced intelligence feature flags (missing = all off). */
+  intelligence?: Partial<SajagFeatureFlags>;
+  /** Personal baseline: the local driver profile used for trips (explicit choice, no face ID). */
+  activeBaselineProfileId?: string | null;
+  /** Adaptive delivery: L1 voice prompt (missing = on) and L1 vibration (missing = off). */
+  l1Voice?: boolean;
+  l1Haptic?: boolean;
 }
 
 type StoredEvent = RiskEvent & { sent: 0 | 1; updatedAt: number };
@@ -40,12 +56,18 @@ interface SajagDB extends DBSchema {
   events: { key: string; value: StoredEvent; indexes: { byTrip: string; bySent: number } };
   osm_cache: { key: string; value: SpeedLimit };
   outbox: { key: string; value: SosPayload };
+  /** Personal baselines: local only, never synced (docs/ADVANCED_INTELLIGENCE.md). */
+  personal_baselines: { key: string; value: PersonalBaselineProfile };
+  /** Per-trip trend, context and baseline insights: local only. */
+  trip_intelligence: { key: string; value: TripIntelligence; indexes: { byProfile: string } };
+  /** Alert delivery outcomes for evaluation: local only. */
+  alert_history: { key: string; value: AlertDeliveryRecord };
 }
 
 let dbp: Promise<IDBPDatabase<SajagDB>> | null = null;
 
 export function db() {
-  dbp ??= openDB<SajagDB>('sajag', 2, {
+  dbp ??= openDB<SajagDB>('sajag', 3, {
     upgrade(d, oldVersion) {
       if (oldVersion < 1) {
         d.createObjectStore('profile');
@@ -56,6 +78,13 @@ export function db() {
         d.createObjectStore('osm_cache');
       }
       if (oldVersion < 2) d.createObjectStore('outbox', { keyPath: 'id' });
+      // v3 (10 Dec): advanced intelligence stores. Additive only: existing data is untouched.
+      if (oldVersion < 3) {
+        d.createObjectStore('personal_baselines', { keyPath: 'profileId' });
+        const ti = d.createObjectStore('trip_intelligence', { keyPath: 'tripId' });
+        ti.createIndex('byProfile', 'profileId');
+        d.createObjectStore('alert_history', { keyPath: 'id' });
+      }
     },
   });
   return dbp;
@@ -136,3 +165,24 @@ export const idbSyncStore: SyncStore = {
     await (await db()).delete('outbox', id);
   },
 };
+
+// ---------- Advanced intelligence (local only, never synced) ----------
+
+export async function putTripIntelligence(r: TripIntelligence) {
+  await (await db()).put('trip_intelligence', r);
+}
+export async function getTripIntelligence(tripId: string): Promise<TripIntelligence | undefined> {
+  return (await db()).get('trip_intelligence', tripId);
+}
+/** Appends delivery records and keeps only the newest `max`. */
+export async function putAlertRecords(records: AlertDeliveryRecord[], max: number) {
+  const d = await db();
+  const tx = d.transaction('alert_history', 'readwrite');
+  for (const r of records) await tx.store.put(r);
+  const all = await tx.store.getAll();
+  if (all.length > max) {
+    all.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+    for (const r of all.slice(0, all.length - max)) await tx.store.delete(r.id);
+  }
+  await tx.done;
+}

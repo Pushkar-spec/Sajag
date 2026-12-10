@@ -1,0 +1,71 @@
+# Sajag: Advanced Driver Intelligence (beta)
+
+Implementation notes for [`specs/ADVANCED_DRIVER_INTELLIGENCE_SPEC.md`](specs/ADVANCED_DRIVER_INTELLIGENCE_SPEC.md) (v1.0, 10 Dec 2026). That spec is the requirement; this file records what was built, the decisions taken, and what is **not** yet known.
+
+> **Status (10 Dec 2026):** implemented behind four feature flags, **all off by default**. Unit, scenario and engine-integration tests pass. **No capability has been validated on real driving data**: every threshold and weight in `app/src/config/intelligence.ts` is a placeholder. Do not present any accuracy, lead time or false-alarm figure for these features until it has been measured on held-out drivers.
+
+## 1. What exists
+
+| Capability | Flag | Code | What it does | What it can never do |
+| :--- | :--- | :--- | :--- | :--- |
+| Personal baseline | `personalizedBaseline` | `app/src/personalization/` | Opt-in, per local driver profile. Learns median / MAD / p10 / p90 of open-eye EAR, normal blink length, neutral head pose, head-movement variability, gentle braking / acceleration / cornering and trip length, from gated samples only. Trip summary says what was different from the driver's usual pattern. | Change a threshold, the risk score or the ladder; learn from replays, long blinks, episodes, a remounted phone or an unconfirmed driver; leave the phone. |
+| Fatigue trend | `fatigueTrendPrediction` | `app/src/fatigue/` | Every 5 s compares the last 5 min with the 10 min before (PERCLOS, long-blink rate, blink length, yawn rate, nod rate, F slope). Hysteresis state machine `insufficient_data → stable → worsening → persistent`. On `worsening` / `persistent` it asks for one calm voice prompt ("Your fatigue indicators have been increasing...") at most every 10 min. | Raise L2/L3/L4, change R, delay the microsleep / PERCLOS rules, claim a prediction or a diagnosis. |
+| Context | `contextAwareRisk` | `app/src/context/` | Builds a `DrivingContext` where every value has source, age, confidence and validity (clock, gap-aware continuous driving, GPS speed, OSM road class and limit, camera brightness, weather = always unknown). Applies the **existing** night and long-trip factors once, with reasons, and explains the rest. | Lower risk; add a new multiplier (none is enabled); treat missing data as safe ("no OSM limit" ≠ "no limit", "no weather" ≠ "clear"). |
+| Adaptive alert delivery | `adaptiveAlertDelivery` | `app/src/alerts/alertPolicy.ts`, `alertHistory.ts`, `alertCapabilities.ts` | Separates the risk decision (ladder) from delivery. L1 and the trend prompt follow the driver's preferences (voice on/off, vibration on/off) with a vibration fallback when sound is unavailable. Records delivery outcomes locally (one alert instance per episode; escalation stays in the instance; I'M OK acknowledges the active record). | Change a level; soften L2 (alarm), L3 (rest) or L4 (SOS countdown); learn automatically from outcomes. |
+
+Integration is in one place: `app/src/intelligence/IntelligenceHub.ts`, called by `Engine` **after** its detectors. Every hub call is wrapped: a capability that throws is switched off for the rest of the trip (counted in diagnostics) and the Engine continues with its existing behaviour.
+
+## 2. Safety contract (tested)
+
+`app/src/intelligence/__tests__/integration.test.ts` runs the real Engine with each flag on and off and checks that:
+
+- the alert **level timeline and risk values are identical** with any combination of flags on (microsleeps, I'M OK, night clock, 22-minute gradual-fatigue scenario);
+- a microsleep at 50 km/h still reaches L2 within 2.3 s while the trend has no data;
+- the trend prompt is only spoken at L0/L1 and never accompanies a level change;
+- a capability that throws is switched off and the engine output is unchanged;
+- a replay never learns; an unconfirmed driver's trip is excluded;
+- nothing from the layer appears in synced events or the trip summary.
+
+The 97 tests that existed on `main` pass unchanged.
+
+## 3. Decisions (spec §16)
+
+| ID | Decision | Built as |
+| :--- | :--- | :--- |
+| D-01 | Baseline opt-in | Yes: creating a local driver profile in Settings is the opt-in. |
+| D-02 | Cloud-synced | No. Stores `personal_baselines`, `trip_intelligence`, `alert_history` are local only; no backend change. |
+| D-03 | Baseline changes thresholds | No. |
+| D-04 | Trips before active | `minEligibleTrips = 5` per metric (provisional from 2); configurable. |
+| D-05 | Trend affects R | No. Soft prompt only. |
+| D-06 | Weather affects risk | No. Always unknown. |
+| D-07 | Context reduces risk | No. Combined multiplier ≥ 1, enforced in `riskScoreWithMultiplier`. |
+| D-08 | Personalised L1 channels | Yes, within safe constraints. |
+| D-09 | L2+ can be disabled | No. |
+| D-10 | Dashboard gets baseline | No. |
+| D-11 | Multiple drivers | Explicit local profiles ("Driver 1", "Driver 2"); "Who is driving?" at Start when there are two or more; "Someone else" = not learned. No face recognition. |
+| D-12 | Vehicle / mount change | A lasting (≥ 10 s) change of gravity direction > 20° during a trip excludes the trip; a mount different from the learned one restarts the motion metrics. |
+
+### Notes where the spec and the existing system had to be reconciled
+
+- **`maxRiskMultiplier = 1.15` vs the existing factors.** Night (1.10) × long trip (1.10) = 1.21 already. Phase 3's exit criterion is "existing behaviour identical", so the cap applies only to new (phase-2) modifiers; the existing factors are reproduced exactly (`fusion/scores.ts` is the single definition).
+- **Continuous driving.** With context on, the long-trip factor uses gap-aware driving time (a GPS gap > 60 s is not counted). The ladder's own L3 long-drive rule is unchanged.
+- **Trend events.** No new synced event type (the backend's strict schema would reject it). Trend transitions are stored in the local `trip_intelligence` record and in the replay `report.json` (`trend` array) for evaluation.
+- **Lighting** comes from the mean brightness of a 16×12 thumbnail every 5 s. Phone cameras auto-expose, so it is always low confidence and explanation only.
+- **IndexedDB v3** migration is additive; if a stored baseline fails validation it is ignored and safety monitoring is unaffected.
+
+## 4. How to try it
+
+1. Home → Settings → *Advanced intelligence (beta)*: switch on the capabilities.
+2. Personal baseline: *+ New driver profile*. It shows *Collecting* until about 5 eligible trips (good calibration, driver confirmed, not a replay, phone not remounted).
+3. Turn on *Show debug values*: the drive screen shows baseline status, trend status / score / coverage, the context multiplier and its inputs, and any capability errors.
+4. Trip summary: *Sajag insights (beta)* shows the personal comparison (when active), the trend outcome and the context used.
+
+For a demo, the trend needs **about 10 minutes** of face data before it can say anything; use a long replay rather than a live 3-minute demo.
+
+## 5. Not done / open
+
+- Thresholds, weights and scales are unvalidated. Spec Phase 5 (held-out evaluation, ablations, lead time, false warnings per hour, battery) has not been run.
+- `scripts/evaluate_replay.py` does not yet compute trend lead time from the new `trend` array.
+- Hindi `trend_rest` text needs review by a native speaker; Kannada falls back to English as before.
+- Swift / iOS TrueDepth branch is separate and untouched.
+- No backend endpoint (spec §9.2 says to add one only after a consent and minimisation review).

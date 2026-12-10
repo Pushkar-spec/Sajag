@@ -55,6 +55,11 @@ export type LadderAction =
   | { kind: 'remind'; level: AlertLevel }
   /** No face in the camera for a few seconds (raised by the engine, not a level change). */
   | { kind: 'face_missing'; ms: number }
+  /**
+   * Fatigue indicators have been rising (trend engine, raised by the engine). A non-critical,
+   * L1-style rest prompt only: it is not a level and never arms an alarm or SOS.
+   */
+  | { kind: 'trend_warning'; status: 'worsening' | 'persistent' }
   | { kind: 'im_ok'; from: AlertLevel };
 
 export class AlertLadder {

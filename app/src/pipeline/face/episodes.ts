@@ -53,6 +53,11 @@ export interface FaceState {
   lastTiltT: number;
   /** First open-eye frame during a closure (the closure ends after CLOSURE_REOPEN_MS open). */
   openSince: number | null;
+  /**
+   * The most recent finished eye closure of any length (read-only for observers such as the
+   * personal baseline; it has no effect on detection).
+   */
+  lastClosureEnded: { id: string; start: number; end: number } | null;
 }
 
 export function createFaceState(): FaceState {
@@ -75,6 +80,7 @@ export function createFaceState(): FaceState {
     lastClosedT: -Infinity,
     lastTiltT: -Infinity,
     openSince: null,
+    lastClosureEnded: null,
   };
 }
 
@@ -304,6 +310,7 @@ function continueClosure(s: FaceState, t: number, newId: () => string): Detector
 function endClosure(s: FaceState, t: number): DetectorEvent[] {
   const c = s.closure!;
   s.closure = null;
+  s.lastClosureEnded = { id: c.id, start: c.start, end: t };
   const d = t - c.start;
   if (d >= T.MICROSLEEP_MS) return [ev(c, 'microsleep', t, d / (2 * T.MICROSLEEP_MS), true)];
   if (d >= T.LONG_BLINK_MS) {

@@ -11,6 +11,9 @@ import type { Settings } from '../sync/db';
 import type { SignalSource } from '../sources/SampleBus';
 import type { ReplaySource } from '../sources/ReplaySource';
 import type { TripSummary } from '../types';
+import { resolveFlags } from '../config/intelligence';
+import type { TripIntelligence } from '../intelligence/tripIntelligence';
+import type { DriverChoice } from './Home';
 import { Gauge } from './Gauge';
 import { sendSos, syncNow } from '../sync/cloud';
 
@@ -25,11 +28,13 @@ const LEVEL_UI = [
 export function DriveScreen({
   source,
   settings,
+  driver,
   onEnd,
 }: {
   source: SignalSource;
   settings: Settings;
-  onEnd: (s: TripSummary | null, report?: unknown) => void;
+  driver: DriverChoice;
+  onEnd: (s: TripSummary | null, report?: unknown, intelligence?: TripIntelligence | null) => void;
 }) {
   const [view, setView] = useState<SessionView | null>(null);
   const [now, setNow] = useState(performance.now());
@@ -51,6 +56,13 @@ export function DriveScreen({
       },
       onTripEnd: () => syncNow(),
       eyeModel: settings.eyeModel !== false,
+      intelligence: {
+        flags: resolveFlags(settings.intelligence),
+        baselineProfileId: driver.baselineProfileId,
+        driverConfirmed: driver.driverConfirmed,
+        l1Voice: settings.l1Voice !== false,
+        l1Haptic: !!settings.l1Haptic,
+      },
     });
     session.current = s;
     void s.start();
@@ -84,7 +96,7 @@ export function DriveScreen({
     if (!s) return;
     if (s.recorder.active) await toggleRecording();
     const summary = await s.end();
-    onEnd(summary, source.kind === 'replay' ? s.report : undefined);
+    onEnd(summary, source.kind === 'replay' ? s.report : undefined, s.view.intelligence);
   };
 
   const toggleRecording = async () => {
@@ -352,6 +364,44 @@ function DebugPanel({ view }: { view: SessionView }) {
         {view.eyeModel.threshold != null ? ` ≥${view.eyeModel.threshold.toFixed(2)}` : ' (rules only)'}
         {view.eyeModel.latencyMs ? ` ${view.eyeModel.latencyMs} ms` : ''}
       </span>
+      <IntelDebug view={view} />
     </div>
+  );
+}
+
+/** Spec §13 local diagnostics: flags, baseline, trend, context and their confidence. */
+function IntelDebug({ view }: { view: SessionView }) {
+  const i = view.snapshot?.intelligence;
+  if (!i) return null;
+  const on = Object.entries(i.flags)
+    .filter(([, v]) => v)
+    .map(([k]) => k.replace(/[A-Z].*/, ''))
+    .join(',');
+  const c = i.context;
+  return (
+    <>
+      <span className="col-span-3">intel: {on || 'off'}</span>
+      {i.baseline && (
+        <span className="col-span-3">
+          baseline {i.baseline.status} · {i.baseline.eligibleTrips} trips · {i.baseline.tripSamples} samples
+          {i.baseline.remount ? ' · REMOUNT' : ''}
+        </span>
+      )}
+      {i.trend && (
+        <span className="col-span-3">
+          trend {i.trend.status} · {i.trend.trendScore} · cover {(i.trend.coverage * 100).toFixed(0)}% ·{' '}
+          {i.trend.indicators.join('+') || '-'}
+        </span>
+      )}
+      {c && (
+        <span className="col-span-3">
+          ctx ×{c.result.combinedMultiplier.toFixed(2)} · {c.ctx.localTimeBucket} · road{' '}
+          {c.ctx.roadClass.value ?? '?'} · light {c.ctx.lighting.value ?? '?'} · {c.ctx.contextConfidence}
+        </span>
+      )}
+      {Object.keys(i.errors).length > 0 && (
+        <span className="col-span-3 text-red-300">intel errors: {JSON.stringify(i.errors)}</span>
+      )}
+    </>
   );
 }

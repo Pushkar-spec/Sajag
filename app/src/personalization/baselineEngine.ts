@@ -1,0 +1,208 @@
+/**
+ * Personal Baseline Engine (spec §4): a local, opt-in, quality-gated record of one driver's
+ * normal observable behaviour, learned across trips with robust statistics.
+ *
+ * What it does: keeps a bounded sample reservoir per metric, recomputes median / MAD / p10 /
+ * p90 after each eligible trip (the median moves at most maxMedianShiftMads per trip), tracks
+ * the lifecycle (collecting → provisional → active → stale) and compares a trip with the
+ * baseline as robust z-scores.
+ *
+ * What it must NEVER do: change a safety threshold, feed the risk score or the alert ladder,
+ * learn from a replay, or leave the phone. Its output is explanatory evidence only (§4.6).
+ */
+import { intelligenceConfig } from '../config/intelligence';
+import { angleDeg } from '../lib/math';
+import type {
+  BaselineStatus,
+  Confidence,
+  PersonalBaselineProfile,
+  PersonalDeviation,
+  PersonalMetricBaseline,
+  Vec3,
+} from '../types';
+import { METRICS, METRIC_IDS, MOTION_METRICS, type MetricId } from './metrics';
+import { mad, median, quantile, robustZ, MAD_SCALE, thin } from './robustStats';
+
+const P = intelligenceConfig.personalization;
+const DAY_MS = 24 * 3600_000;
+
+export function createProfile(driverLocalId: string, profileId: string, now: Date): PersonalBaselineProfile {
+  const iso = now.toISOString();
+  return {
+    schemaVersion: 1,
+    profileId,
+    driverLocalId,
+    createdAt: iso,
+    updatedAt: iso,
+    baselineVersion: 0,
+    status: 'collecting',
+    metrics: {},
+    samples: {},
+    eligibleTripCount: 0,
+    excludedTripCount: 0,
+    lastEligibleTripAt: null,
+    mountGravity: null,
+    qualityNotes: [],
+  };
+}
+
+function metricQuality(m: MetricId, sampleCount: number, tripCount: number): Confidence {
+  const def = METRICS[m];
+  if (sampleCount >= def.minSamples && tripCount >= P.minEligibleTrips) return 'high';
+  if (sampleCount >= Math.min(def.minSamples, 5) && tripCount >= P.minProvisionalTrips) return 'medium';
+  return 'low';
+}
+
+/** Lifecycle state from the metrics and the age of the last eligible trip (§4.7). */
+export function computeStatus(p: PersonalBaselineProfile, now: Date): BaselineStatus {
+  if (p.status === 'disabled') return 'disabled';
+  if (p.lastEligibleTripAt && now.getTime() - Date.parse(p.lastEligibleTripAt) > P.staleAfterDays * DAY_MS)
+    return 'stale';
+  const q = Object.values(p.metrics).map((m) => m.quality);
+  if (q.includes('high')) return 'active';
+  if (q.includes('medium')) return 'provisional';
+  return 'collecting';
+}
+
+export interface TripLearning {
+  /** All trip gates passed (tripGate). If false the trip is only counted as excluded. */
+  eligible: boolean;
+  excludedReason?: string;
+  /** Per-metric samples that passed their sample gates this trip. */
+  samples: Partial<Record<MetricId, number[]>>;
+  /** The trip calibration's gravity direction (phone mount). */
+  mountGravity: Vec3 | null;
+  now: Date;
+}
+
+/**
+ * Folds one finished trip into the profile and returns a NEW profile (the input is not
+ * changed). Deterministic: the same profile and trip always give the same result.
+ */
+export function mergeTrip(prev: PersonalBaselineProfile, trip: TripLearning): PersonalBaselineProfile {
+  const p: PersonalBaselineProfile = {
+    ...prev,
+    metrics: { ...prev.metrics },
+    samples: { ...prev.samples },
+    qualityNotes: [...prev.qualityNotes],
+  };
+  const iso = trip.now.toISOString();
+  if (p.status === 'disabled') return p;
+  if (!trip.eligible) {
+    p.excludedTripCount += 1;
+    p.updatedAt = iso;
+    note(p, `Trip on ${iso.slice(0, 10)} not used: ${trip.excludedReason ?? 'quality'}.`);
+    p.status = computeStatus(p, trip.now);
+    return p;
+  }
+
+  // Phone remounted since the motion metrics were learned: they describe another mount.
+  if (
+    trip.mountGravity &&
+    p.mountGravity &&
+    angleDeg(trip.mountGravity, p.mountGravity) > P.remountAngleDeg
+  ) {
+    for (const m of MOTION_METRICS) {
+      delete p.metrics[m];
+      delete p.samples[m];
+    }
+    note(p, `Phone mount changed on ${iso.slice(0, 10)}: driving metrics restarted.`);
+  }
+  if (trip.mountGravity) p.mountGravity = trip.mountGravity;
+
+  for (const m of METRIC_IDS) {
+    const fresh = (trip.samples[m] ?? []).filter(Number.isFinite);
+    if (fresh.length === 0) continue;
+    const reservoir = [...(p.samples[m] ?? []), ...thin(fresh, P.maxSamplesPerTripPerMetric)].slice(
+      -P.reservoirSize,
+    );
+    p.samples[m] = reservoir;
+    const old = p.metrics[m];
+    let med = median(reservoir)!;
+    const spread = mad(reservoir)!;
+    // Bounded update: one trip cannot drag a settled median far (§4.5 "online update").
+    if (old && old.sampleCount >= METRICS[m].minSamples) {
+      const step = P.maxMedianShiftMads * Math.max(MAD_SCALE * old.mad, METRICS[m].madEpsilon);
+      med = Math.min(old.median + step, Math.max(old.median - step, med));
+    }
+    const tripCount = (old?.tripCount ?? 0) + 1;
+    const stat: PersonalMetricBaseline = {
+      metric: m,
+      sampleCount: reservoir.length,
+      tripCount,
+      median: med,
+      mad: spread,
+      p10: quantile(reservoir, 0.1),
+      p90: quantile(reservoir, 0.9),
+      updatedAt: iso,
+      quality: metricQuality(m, reservoir.length, tripCount),
+    };
+    p.metrics[m] = stat;
+  }
+  p.eligibleTripCount += 1;
+  p.lastEligibleTripAt = iso;
+  p.updatedAt = iso;
+  p.baselineVersion += 1;
+  p.status = computeStatus(p, trip.now);
+  return p;
+}
+
+function note(p: PersonalBaselineProfile, text: string) {
+  p.qualityNotes = [...p.qualityNotes, text].slice(-10);
+}
+
+/**
+ * Compares this trip's values with the baseline (§4.6). Returns nothing when the profile is
+ * collecting, stale or disabled: then the generic thresholds are all there is.
+ */
+export function deviations(
+  p: PersonalBaselineProfile | null,
+  current: Partial<Record<MetricId, number[]>>,
+  now: Date,
+): PersonalDeviation[] {
+  if (!p) return [];
+  const status = computeStatus(p, now);
+  if (status !== 'active' && status !== 'provisional') return [];
+  const out: PersonalDeviation[] = [];
+  for (const m of METRIC_IDS) {
+    const base = p.metrics[m];
+    const values = current[m] ?? [];
+    if (!base || base.quality === 'low' || values.length < METRICS[m].minTripSamples) continue;
+    const value = median(values)!;
+    const z = robustZ(value, base.median, base.mad, METRICS[m].madEpsilon, P.robustZClip);
+    const def = METRICS[m];
+    const outside =
+      base.p10 != null &&
+      base.p90 != null &&
+      (value < base.p10 || value > base.p90) &&
+      def.riskDirection === 'none';
+    const inRiskDirection =
+      (def.riskDirection === 'higher' && z >= P.insightMinAbsZ) ||
+      (def.riskDirection === 'lower' && z <= -P.insightMinAbsZ);
+    out.push({
+      metric: m,
+      currentValue: value,
+      baselineMedian: base.median,
+      baselineP10: base.p10,
+      baselineP90: base.p90,
+      robustZScore: Math.round(z * 100) / 100,
+      direction: outside ? 'outside_range' : z >= 0 ? 'higher' : 'lower',
+      confidence: base.quality,
+      insightEligible: base.quality === 'high' && inRiskDirection,
+    });
+  }
+  return out;
+}
+
+/** Robust z of one live value against a high-quality metric, or null if not usable. */
+export function liveZ(
+  p: PersonalBaselineProfile | null,
+  m: MetricId,
+  value: number | null,
+  now: Date,
+): number | null {
+  if (!p || value == null || computeStatus(p, now) !== 'active') return null;
+  const base = p.metrics[m];
+  if (!base || base.quality !== 'high') return null;
+  return robustZ(value, base.median, base.mad, METRICS[m].madEpsilon, P.robustZClip);
+}

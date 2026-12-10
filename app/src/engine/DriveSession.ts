@@ -18,7 +18,19 @@ import { FaceTracker } from '../pipeline/face/FaceTracker';
 import { SpeedLimitService } from '../pipeline/speed/speedLimit';
 import { SampleBus, type SignalSource } from '../sources/SampleBus';
 import { SessionRecorder } from '../sources/SessionRecorder';
-import { idbLimitCache, putEvent, putTrip, saveCalibration } from '../sync/db';
+import {
+  idbLimitCache,
+  putAlertRecords,
+  putEvent,
+  putTrip,
+  putTripIntelligence,
+  saveCalibration,
+} from '../sync/db';
+import { DEFAULT_FLAGS, intelligenceConfig, type SajagFeatureFlags } from '../config/intelligence';
+import { mergeTrip } from '../personalization/baselineEngine';
+import { loadBaseline, saveBaseline } from '../personalization/baselineRepository';
+import type { TripIntelligence } from '../intelligence/tripIntelligence';
+import type { PersonalBaselineProfile } from '../types';
 import type { CalibrationProfile, FaceFeatures, Language, RiskState, Sample, TripSummary } from '../types';
 import { Engine, type EngineSnapshot } from './Engine';
 
@@ -37,6 +49,8 @@ export interface SessionView {
   sos: RiskState | null;
   recording: boolean;
   motionSeen: boolean;
+  /** Advanced intelligence record of the finished trip (null when every flag is off). */
+  intelligence: TripIntelligence | null;
   /** Eye-state model: 'off' when disabled in Settings; threshold is set by calibration. */
   eyeModel: {
     status: EyeModelStatus | 'off';
@@ -54,6 +68,14 @@ export interface DriveSessionOptions {
   onTripEnd?: () => void;
   /** Load the eye-state model as a second opinion on eye closure (default true). */
   eyeModel?: boolean;
+  /** Advanced intelligence flags and the confirmed local driver profile. Absent = all off. */
+  intelligence?: {
+    flags: SajagFeatureFlags;
+    baselineProfileId: string | null;
+    driverConfirmed: boolean;
+    l1Voice: boolean;
+    l1Haptic: boolean;
+  };
 }
 
 export class DriveSession {
@@ -89,11 +111,23 @@ export class DriveSession {
     sos: null,
     recording: false,
     motionSeen: false,
+    intelligence: null,
     eyeModel: { status: 'off', threshold: null, latencyMs: 0, backend: null },
   };
+  private baseline: PersonalBaselineProfile | null = null;
+  private lastLumaT = -Infinity;
+  private lumaCanvas: HTMLCanvasElement | null = null;
+
+  private get flags(): SajagFeatureFlags {
+    return this.opts.intelligence?.flags ?? DEFAULT_FLAGS;
+  }
 
   constructor(private readonly opts: DriveSessionOptions) {
+    const intel = opts.intelligence;
     this.alerts = new AlertManager({
+      adaptive: intel
+        ? { enabled: intel.flags.adaptiveAlertDelivery, l1Voice: intel.l1Voice, l1Haptic: intel.l1Haptic }
+        : undefined,
       language: opts.language,
       onSos: (state) => {
         this.update({ sos: state });
@@ -126,6 +160,9 @@ export class DriveSession {
           if (m.status === 'ready' && this.eyeModel === m && early) this.tracker.eyeModel = m;
         });
       }
+      // Personal baseline: loaded before calibration ends; a missing or invalid record = off.
+      const id = this.opts.intelligence?.baselineProfileId;
+      if (this.flags.personalizedBaseline && id) this.baseline = await loadBaseline(id).catch(() => null);
       await this.tracker.init();
       this.unsub = this.bus.subscribe((s) => this.onSample(s));
       // Replay wall clock: map session time 0 to "now" so night factor etc. follow the clock.
@@ -179,6 +216,15 @@ export class DriveSession {
       return;
     }
     this.lastFrameProcessed = t;
+    if (
+      this.flags.contextAwareRisk &&
+      this.engine &&
+      t - this.lastLumaT >= intelligenceConfig.context.lightingSampleMs
+    ) {
+      this.lastLumaT = t;
+      const luma = this.frameLuma(video);
+      if (luma != null) this.engine.handleLuma(t, luma);
+    }
     const f = this.tracker.process(video, t);
     if (!f) return;
     this.view.face = f;
@@ -212,9 +258,29 @@ export class DriveSession {
     });
   }
 
+  /** Mean brightness of a 16×12 thumbnail of the frame (0–255), or null if unavailable. */
+  private frameLuma(video: HTMLVideoElement): number | null {
+    try {
+      this.lumaCanvas ??= Object.assign(document.createElement('canvas'), { width: 16, height: 12 });
+      const g = this.lumaCanvas.getContext('2d', { willReadFrequently: true });
+      if (!g || !video.videoWidth) return null;
+      g.drawImage(video, 0, 0, 16, 12);
+      const px = g.getImageData(0, 0, 16, 12).data;
+      let sum = 0;
+      for (let i = 0; i < px.length; i += 4) sum += 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+      return sum / (px.length / 4);
+    } catch {
+      return null;
+    }
+  }
+
   private startEngine(profile: CalibrationProfile) {
+    const intel = this.opts.intelligence;
     this.engine = new Engine({
       profile,
+      intelligence: intel
+        ? { flags: intel.flags, baseline: this.baseline, driverConfirmed: intel.driverConfirmed }
+        : undefined,
       replay: this.replay,
       wallClock: this.wallClock,
       speedLimit: (lat, lon) => this.limits.current(lat, lon),
@@ -243,6 +309,36 @@ export class DriveSession {
       recording: this.recorder.active,
       eyeModel: this.eyeModelView(),
     });
+  }
+
+  /**
+   * Trip-end intelligence: folds an eligible trip into the personal baseline, and stores the
+   * trip record and alert delivery records on the phone (replays store nothing).
+   */
+  private async finishIntelligence(): Promise<TripIntelligence | null> {
+    const out = this.engine?.finishIntelligence();
+    if (!out) return null;
+    const { record, learning } = out;
+    if (this.flags.adaptiveAlertDelivery) {
+      const recs = this.alerts.log.records;
+      record.alerts = {
+        policyVersion: intelligenceConfig.adaptiveAlerts.policyVersion,
+        delivered: recs.length,
+        acknowledged: recs.filter((r) => r.outcome === 'acknowledged').length,
+        expired: recs.filter((r) => r.outcome === 'expired').length,
+        escalated: recs.filter((r) => r.outcome === 'escalated').length,
+        conservativeFallbacks: this.alerts.policyFallbacks,
+      };
+      if (!this.replay) await putAlertRecords(recs, intelligenceConfig.adaptiveAlerts.maxHistory);
+    }
+    if (learning && this.baseline && record.baseline) {
+      const next = mergeTrip(this.baseline, learning);
+      record.baseline.statusAfter = next.status;
+      await saveBaseline(next);
+      this.baseline = next;
+    }
+    if (!this.replay) await putTripIntelligence(record);
+    return record;
   }
 
   imOk() {
@@ -278,13 +374,15 @@ export class DriveSession {
     document.removeEventListener('visibilitychange', this.onVisibility);
     await this.wakeLock?.release().catch(() => undefined);
     let summary: TripSummary | null = null;
+    let intelligence: TripIntelligence | null = null;
     if (this.engine) {
       summary = this.engine.finish();
       this.report = this.engine.evalReport();
       for (const e of this.engine.allEvents()) await putEvent(e).catch(() => undefined);
       if (!this.replay) await putTrip(summary).catch(() => undefined);
+      intelligence = await this.finishIntelligence().catch(() => null);
     }
-    this.update({ phase: 'ended', summary });
+    this.update({ phase: 'ended', summary, intelligence });
     this.opts.onTripEnd?.();
     return summary;
   }

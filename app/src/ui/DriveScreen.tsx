@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { DriveSession, type SessionView } from '../engine/DriveSession';
 import { download } from '../sources/SessionRecorder';
 import { EVENT_LABELS } from '../config/i18n';
+import { NO_FACE_WARN_MOVING_MS } from '../config/thresholds';
 import type { Settings } from '../sync/db';
 import type { SignalSource } from '../sources/SampleBus';
 import type { ReplaySource } from '../sources/ReplaySource';
@@ -49,6 +50,7 @@ export function DriveScreen({
         void sendSos(settings, tripId, state, pos).then(setSosNotified);
       },
       onTripEnd: () => syncNow(),
+      eyeModel: settings.eyeModel !== false,
     });
     session.current = s;
     void s.start();
@@ -125,12 +127,20 @@ export function DriveScreen({
   const countdown =
     snap?.countdownEndsAt != null ? Math.max(0, Math.ceil((snap.countdownEndsAt - snap.t) / 1000)) : null;
   const debug = settings.showDebug;
-  const smsHref =
-    view.sos && settings.emergencyContact
-      ? `sms:${settings.emergencyContact}?body=${encodeURIComponent(
-          `SAJAG SOS: ${settings.driverName || 'The driver'} may be drowsy or in danger (risk ${Math.round(view.sos.risk)}). Please call them now.`,
-        )}`
-      : null;
+  const sosPos = snap?.position;
+  const mapLink =
+    sosPos?.lat != null && sosPos.lon != null
+      ? ` Location: https://maps.google.com/?q=${sosPos.lat.toFixed(5)},${sosPos.lon.toFixed(5)}`
+      : '';
+  const sosBody = view.sos
+    ? encodeURIComponent(
+        `SAJAG SOS: ${settings.driverName || 'The driver'} may be drowsy or in danger (risk ${Math.round(view.sos.risk)}). Please call them now.${mapLink}`,
+      )
+    : '';
+  const family = settings.emergencyContact?.trim();
+  const service = settings.emergencyService?.trim();
+  const smsHref = view.sos && family ? `sms:${family}?body=${sosBody}` : null;
+  const serviceSmsHref = view.sos && service ? `sms:${service}?body=${sosBody}` : null;
   void now;
 
   return (
@@ -177,6 +187,11 @@ export function DriveScreen({
               className="absolute -right-16 top-0 h-24 w-16 overflow-hidden rounded-lg bg-black opacity-80"
             />
           </div>
+          {(snap?.noFaceMs ?? 0) >= NO_FACE_WARN_MOVING_MS && (
+            <div className="w-full rounded-xl bg-amber-500/90 px-4 py-2 text-center font-semibold text-slate-900">
+              Can&apos;t see your face. Look at the road and check the camera.
+            </div>
+          )}
           {countdown != null && (
             <div className="rounded-xl bg-black/40 px-4 py-2 text-center text-xl font-bold">
               Alerting your family in {countdown} s
@@ -192,14 +207,30 @@ export function DriveScreen({
                 <p className="text-sm">Sent to {sosNotified} linked contact(s).</p>
               )}
               {sosNotified === 'sending' && <p className="text-sm">Sending to your family / fleet…</p>}
-              {smsHref ? (
-                <a
-                  className="mt-2 inline-block rounded-lg bg-white px-4 py-2 font-semibold text-red-700"
-                  href={smsHref}
-                >
-                  Send SOS text message
-                </a>
-              ) : (
+              <div className="mt-2 flex flex-wrap justify-center gap-2">
+                {smsHref && (
+                  <a className="rounded-lg bg-white px-4 py-2 font-semibold text-red-700" href={smsHref}>
+                    Text family
+                  </a>
+                )}
+                {serviceSmsHref && (
+                  <a
+                    className="rounded-lg bg-white px-4 py-2 font-semibold text-red-700"
+                    href={serviceSmsHref}
+                  >
+                    Text emergency service
+                  </a>
+                )}
+                {service && (
+                  <a
+                    className="rounded-lg bg-amber-300 px-4 py-2 font-semibold text-slate-900"
+                    href={`tel:${service}`}
+                  >
+                    Call emergency service
+                  </a>
+                )}
+              </div>
+              {!smsHref && !service && (
                 <p className="text-sm">Add an emergency contact in settings to send an SOS text.</p>
               )}
             </div>
@@ -315,6 +346,12 @@ function DebugPanel({ view }: { view: SessionView }) {
       <span>agree {s?.agree ? 'yes' : 'no'}</span>
       <span>axis {s?.forwardLearned ? 'learned' : 'default'}</span>
       <span>{n(s?.distanceKm)} km</span>
+      <span>p_closed {n(f?.pEyesClosed ?? undefined)}</span>
+      <span className="col-span-2">
+        eye AI {view.eyeModel.status}
+        {view.eyeModel.threshold != null ? ` ≥${view.eyeModel.threshold.toFixed(2)}` : ' (rules only)'}
+        {view.eyeModel.latencyMs ? ` ${view.eyeModel.latencyMs} ms` : ''}
+      </span>
     </div>
   );
 }

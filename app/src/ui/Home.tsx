@@ -7,6 +7,9 @@ import type { SignalSource } from '../sources/SampleBus';
 import type { TripSummary } from '../types';
 import { CloudSettings } from './CloudSettings';
 
+/** Commit of this build (set by the deploy's build command), shown so testers can tell builds apart. */
+const BUILD: string = import.meta.env.VITE_BUILD || 'dev';
+
 export function Home(props: {
   settings: Settings;
   onSettings: (s: Settings) => void;
@@ -78,10 +81,25 @@ export function Home(props: {
               }
             >
               <option value="">Off</option>
+              <option value="0">0 km/h (parked)</option>
               <option value="30">30 km/h</option>
               <option value="50">50 km/h</option>
               <option value="80">80 km/h</option>
             </select>
+          </label>
+          <label className="flex items-center justify-between gap-3">
+            <span>
+              AI eye check (beta)
+              <span className="block text-xs text-slate-400">
+                An on-phone model double-checks eye closures to cut false alarms. Off = rules only.
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              className="h-5 w-5"
+              checked={settings.eyeModel !== false}
+              onChange={(e) => props.onSettings({ ...settings, eyeModel: e.target.checked })}
+            />
           </label>
           <label className="flex items-center justify-between">
             Show debug values (EAR, MAR, head pose, g-force)
@@ -138,6 +156,7 @@ export function Home(props: {
           ))}
         </ul>
       </section>
+      <p className="mt-auto text-center text-xs text-slate-500">Build {BUILD}</p>
     </div>
   );
 }

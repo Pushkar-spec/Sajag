@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { connectDevice, eraseCloudData, isConnected, linkViewer, syncNow, syncStatus } from '../sync/cloud';
 import type { Settings } from '../sync/db';
+import { TelegramAlerts } from './TelegramAlerts';
 
 export function CloudSettings({
   settings,
@@ -106,6 +107,7 @@ export function CloudSettings({
       >
         Link
       </button>
+      <TelegramAlerts settings={settings} />
       <button className="rounded bg-slate-600 p-2" onClick={() => syncNow()}>
         Sync now
       </button>

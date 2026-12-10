@@ -100,6 +100,17 @@ class StatusOut(Strict):
     status: str
 
 
+class TelegramInviteOut(Strict):
+    url: str
+    bot: str
+    expires_at: datetime
+
+
+class TelegramContactOut(Strict):
+    name: str
+    linked_at: datetime
+
+
 class DriverOverview(Strict):
     device_id: UUID
     display_name: str

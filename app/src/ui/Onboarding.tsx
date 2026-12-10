@@ -8,6 +8,7 @@ export function Onboarding({ initial, onDone }: { initial: Settings | null; onDo
   const [language, setLanguage] = useState<Language>(initial?.language ?? 'en');
   const [driverName, setDriverName] = useState(initial?.driverName ?? '');
   const [contact, setContact] = useState(initial?.emergencyContact ?? '');
+  const [service, setService] = useState(initial?.emergencyService ?? '');
   const [agree, setAgree] = useState(!!initial);
 
   return (
@@ -71,6 +72,19 @@ export function Onboarding({ initial, onDone }: { initial: Settings | null; onDo
           onChange={(e) => setContact(e.target.value)}
         />
       </label>
+      <label className="flex flex-col gap-1 text-sm">
+        Ambulance / emergency service number (optional)
+        <input
+          className="rounded-lg bg-slate-800 p-3"
+          type="tel"
+          value={service}
+          onChange={(e) => setService(e.target.value)}
+        />
+        <span className="text-xs text-slate-400">
+          Shown as Text and Call buttons in an SOS. Sajag never dials or texts it by itself. For a demo, use a
+          teammate&apos;s number, not 108 or 112.
+        </span>
+      </label>
 
       <label className="flex items-start gap-3 text-sm">
         <input
@@ -91,8 +105,11 @@ export function Onboarding({ initial, onDone }: { initial: Settings | null; onDo
             language,
             driverName: driverName.trim(),
             emergencyContact: contact.trim(),
+            emergencyService: service.trim(),
             simulatedSpeedKmh: initial?.simulatedSpeedKmh ?? null,
             showDebug: initial?.showDebug ?? false,
+            eyeModel: initial?.eyeModel,
+            allowReplaySos: initial?.allowReplaySos,
             backendUrl: initial?.backendUrl ?? null,
             deviceId: initial?.deviceId ?? null,
             deviceKey: initial?.deviceKey ?? null,

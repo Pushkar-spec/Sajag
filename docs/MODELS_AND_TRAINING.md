@@ -128,22 +128,35 @@ Export checklist (scripted in `ml/export/package.py`):
 
 ---
 
-## 5. Model Card (fill in after training)
+## 5. Model Card
 
 | Field | Eye-state | Yawn | Driving 1D-CNN |
 | :--- | :--- | :--- | :--- |
-| Training data | MRL Eye (Kaggle mirror), 84,898 images, 37 people | NTHU-DDD multi-class (Kaggle mirror): only **4 people**, video-level labels | Ferreira, 4 trips, 2,792 windows (69 labelled events) |
-| Test split | by person (run 1: 3 test people) | by person (run 1: 1 train / 1 val / 1 test person) | leave-one-trip-out, pooled |
-| Headline metric (run 1, 5 Dec) | accuracy **0.864**, F1 0.82, AUC 0.96; 18 % of open eyes called closed (target 0.95) | **failed**: test AUC 0.47 (chance), F1 0.45 (target 0.85) | macro-F1 **0.73** (rules on the same windows: 0.32) |
-| Size (quantised) | 0.92 MB (float16; uint8 broke it) | 0.92 MB (float16), not shipped | 44 KB (uint8, no loss vs float) |
-| Latency on test phone | | | |
-| Known weaknesses | infrared training data vs phone RGB; one test person (s0036) dominates the test split; not yet checked on phone crops | video labels: most frames of a yawning video show a closed mouth; 4 people only | rapid_accel F1 0.43 (Ferreira accelerations are mild, ~0.3 g); swerve 0.54 (only 22 windows); one car, one phone; potholes and speed breakers not in data |
+| Training data | MRL Eye (Kaggle mirror), 84,898 images, 37 people | NTHU-DDD multi-class (Kaggle mirror): only **4 people**; run 2 adds Kaggle drowsiness-dataset (1,448 images, training only) | Ferreira, 4 trips, 2,792 windows (69 labelled events) |
+| Test split | by person (run 2: 20 train / 8 val / 9 test people) | run 2: leave-one-person-out over the 4 NTHU people | leave-one-trip-out, pooled |
+| Headline metric (run 2, 6 Dec, Kaggle) | accuracy **0.941** at the fixed threshold, **0.955 with the 10 s calibration** (target 0.95); AUC 0.986; open eyes called closed 8.3 %, **3.9 %** with calibration | F1 **0.77** pooled (target 0.85), AUC 0.97; labels come from MAR | macro-F1 **0.73** (rules on the same windows: 0.32) |
+| Run 1 (5 Dec, Colab) | accuracy 0.864, 18 % of open eyes called closed | failed: AUC 0.47 (video-level labels) | |
+| Size (quantised) | 2.8 MB (MobileNetV2 α 0.75, float16; uint8 broke it) | 0.92 MB (float16), not shipped | 44 KB (uint8, no loss vs float) |
+| Latency | ~30 ms for both eyes in headless Chromium on a software GPU; phone not yet measured (the app switches the model off above 80 ms) | | |
+| Known weaknesses | trained and tested on infrared MRL crops, not yet on phone RGB crops; two test people have 26 % and 36 % open-eye false alarms at the fixed threshold (calibration fixes most of it) | labels derived from MAR, so it cannot beat the MAR rule by construction; 4 people only | rapid_accel F1 0.43 (Ferreira accelerations are mild, ~0.3 g); swerve 0.54 (only 22 windows); one car, one phone; potholes and speed breakers not in data |
 
-**Status:** neither camera model met its target in run 1, so the app keeps the calibrated EAR
-and MAR rules (reports: `ml/reports/eye_state_2026-12-05.json`, `ml/reports/yawn_2026-12-05.json`).
-The eye model is kept in `ml/artifacts/models/eye_state/` as experimental and is not loaded.
+**Status (6 Dec, run 2):**
+- **Eye-state: shipped** as the app's "AI eye check" (Settings, on by default). It meets the
+  0.95 target only with the 10 s personal calibration, which the app always runs, so it is used
+  exactly that way: calibration sets a personal threshold from the driver's open eyes
+  (`max(0.545, p95 + 0.05)`), and switches the model off for the trip if that threshold would
+  exceed 0.95. The model is a second opinion: it can veto a borderline EAR closure (squint,
+  smile, glance at the dashboard) but never a clear one, and never adds a closure the rule did
+  not see (`SCORING_AND_ALERTS.md` §2). Any load failure, a slow phone, or the switch in
+  Settings leaves the app on rules alone. Report: `ml/reports/eye_state_2026-12-06.json`.
+- **Yawn: not shipped.** F1 0.77 is under the 0.85 target, and its labels come from the MAR
+  rule, so it would only imitate the rule the app already runs. Report:
+  `ml/reports/yawn_2026-12-06.json`.
+- **Check on the phone** (Go/No-Go test, debug panel on): `eye AI ready` with a threshold
+  after calibration; `p_closed` stays low with open eyes, smiling and squinting, and goes high
+  when the eyes close; a 3 s eye closure at simulated speed still raises the microsleep alarm.
 
-**Run 2 plan (notebook 01, version 2):**
+**Run 2 changes (notebook 01, version 2):**
 - Eye: MobileNetV2 α 0.75 (≈ 2.8 MB float16), 80 backbone layers fine-tuned with a cosine
   learning rate, threshold chosen on validation so at most 5 % of open eyes are called closed,
   and a simulation of the app's 10 s calibration (each test person gets a personal threshold
@@ -157,6 +170,7 @@ The eye model is kept in `ml/artifacts/models/eye_state/` as experimental and is
   leave-one-person-out over all NTHU people.
 - A model goes into the app only if it meets its target; even then it confirms the rule (both
   must agree) rather than replacing it.
+- Run on Kaggle Notebooks (free GPU) because Colab's GPU quota ran out; same notebook.
 
 Driving per-class F1 (model / rules): normal 0.98 / 0.98, harsh_brake 0.78 / 0.48,
 rapid_accel 0.43 / 0.00, sharp_turn 0.93 / 0.00, swerve 0.54 / 0.15. Full report:

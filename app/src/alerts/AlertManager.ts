@@ -13,6 +13,7 @@ const DISTRACTED: EventType[] = ['look_away', 'face_lost'];
 const HARSH: EventType[] = ['harsh_brake', 'rapid_accel', 'sharp_turn', 'swerve'];
 
 export function l1PromptFor(reasons: EventType[], fatigue: number, driving: number): PromptKey {
+  if (reasons.includes('face_lost') && !reasons.includes('look_away')) return 'face_missing';
   if (reasons.some((r) => DISTRACTED.includes(r))) return 'l1_distracted';
   if (reasons.some((r) => DROWSY.includes(r))) return 'l1_drowsy';
   if (reasons.includes('speeding') && !reasons.some((r) => HARSH.includes(r))) return 'l1_speeding';
@@ -73,6 +74,21 @@ export class AlertManager {
           if (a.level === 2) this.say('l2_alarm', true);
         }
         break;
+      case 'remind': {
+        // A new risk event while already at L1 (e.g. parked: no siren): beep, and repeat the
+        // voice unless it was said in the last 60 s. Ongoing speeding is reminded once a minute
+        // by the engine, so that voice is always spoken.
+        this.beep();
+        const key = l1PromptFor(state.reasons, state.fatigue, state.driving);
+        this.say(key, key === 'l1_speeding');
+        break;
+      }
+      case 'face_missing':
+        // Two low beeps, then the voice. Queued after any alert that is still being spoken.
+        this.beep(660, 150);
+        setTimeout(() => this.beep(660, 150), 220);
+        this.say('face_missing', true, false);
+        break;
       case 'rest':
         this.say('l3_rest', true);
         break;
@@ -87,6 +103,8 @@ export class AlertManager {
         break;
       case 'im_ok':
         this.stopAlarm();
+        // After I'M OK the next alert must be heard in full, not muted by the 60 s voice limit.
+        this.lastSpoken.clear();
         break;
     }
   }
@@ -141,8 +159,11 @@ export class AlertManager {
     if ('vibrate' in navigator) navigator.vibrate(0);
   }
 
-  /** Plays a pre-recorded clip if bundled, else browser TTS. L1 prompts do not repeat within 60 s. */
-  say(key: PromptKey, force = false) {
+  /**
+   * Plays a pre-recorded clip if bundled, else browser TTS. L1 prompts do not repeat within 60 s.
+   * `interrupt = false` waits for the current sentence instead of cutting it off.
+   */
+  say(key: PromptKey, force = false, interrupt = true) {
     if (this.muted) return;
     const now = performance.now();
     const last = this.lastSpoken.get(key);
@@ -154,28 +175,28 @@ export class AlertManager {
       const audio = new Audio(url);
       audio.onerror = () => {
         this.audioOk.set(url, false);
-        this.speak(key);
+        this.speak(key, interrupt);
       };
       audio.play().then(
         () => this.audioOk.set(url, true),
         () => {
           this.audioOk.set(url, false);
-          this.speak(key);
+          this.speak(key, interrupt);
         },
       );
       return;
     }
-    this.speak(key);
+    this.speak(key, interrupt);
   }
 
-  private speak(key: PromptKey) {
+  private speak(key: PromptKey, interrupt = true) {
     if (!('speechSynthesis' in window)) return;
     const { text, lang } = promptText(this.opts.language, key);
     const u = new SpeechSynthesisUtterance(text);
     u.lang = lang;
     u.rate = 1;
     u.volume = 1;
-    speechSynthesis.cancel();
+    if (interrupt) speechSynthesis.cancel();
     speechSynthesis.speak(u);
   }
 

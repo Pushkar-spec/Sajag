@@ -101,22 +101,29 @@ export function finishCalibration(
     );
   }
 
-  const earOpen = percentile(
-    faces.map((f) => f.ear),
-    T.CALIBRATION_EAR_OPEN_PERCENTILE,
-  );
+  // TrueDepth frames carry ARKit coefficients instead of EAR / MAR (both NaN): their eye and
+  // jaw cut-offs come from calibration/trueDepthCalibration.ts, so the EAR fields stay NaN.
+  const trueDepth = faces.every((f) => f.source === 'truedepth');
+  const earOpen = trueDepth
+    ? NaN
+    : percentile(
+        faces.map((f) => f.ear),
+        T.CALIBRATION_EAR_OPEN_PERCENTILE,
+      );
   return {
     ok: true,
     warnings,
     profile: {
       createdAt: now.toISOString(),
       earOpen,
-      earClosedThreshold: clamp(
-        T.CALIBRATION_EAR_CLOSED_RATIO * earOpen,
-        T.CALIBRATION_EAR_CLOSED_MIN,
-        T.CALIBRATION_EAR_CLOSED_MAX,
-      ),
-      marClosed: median(faces.map((f) => f.mar)),
+      earClosedThreshold: trueDepth
+        ? NaN
+        : clamp(
+            T.CALIBRATION_EAR_CLOSED_RATIO * earOpen,
+            T.CALIBRATION_EAR_CLOSED_MIN,
+            T.CALIBRATION_EAR_CLOSED_MAX,
+          ),
+      marClosed: trueDepth ? NaN : median(faces.map((f) => f.mar)),
       neutralYawDeg: median(faces.map((f) => f.yawDeg)),
       neutralPitchDeg: median(faces.map((f) => f.pitchDeg)),
       neutralRollDeg: median(faces.map((f) => f.rollDeg)),

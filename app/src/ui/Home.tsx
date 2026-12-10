@@ -2,6 +2,8 @@
 import { useEffect, useState } from 'react';
 import { primeAudio } from '../alerts/AlertManager';
 import { requestMotionPermission, LiveSource } from '../sources/LiveSource';
+import { TrueDepthSource } from '../sources/TrueDepthSource';
+import { trueDepthSupport, type TrueDepthSupport } from '../native/trueDepth';
 import { listTrips, type Settings } from '../sync/db';
 import type { SignalSource } from '../sources/SampleBus';
 import type { TripSummary } from '../types';
@@ -21,6 +23,12 @@ export function Home(props: {
   const { settings } = props;
   const [trips, setTrips] = useState<TripSummary[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
+  const [td, setTd] = useState<TrueDepthSupport | null>(null);
+  const useTrueDepth = settings.faceSensor === 'truedepth' && !!td?.supported;
+
+  useEffect(() => {
+    void trueDepthSupport().then(setTd);
+  }, []);
 
   useEffect(() => {
     listTrips()
@@ -37,7 +45,8 @@ export function Home(props: {
       setMsg('Sajag needs HTTPS for the camera and sensors. Open it from an https:// address.');
       return;
     }
-    props.onStart(new LiveSource({ simulatedSpeedKmh: settings.simulatedSpeedKmh }));
+    const opts = { simulatedSpeedKmh: settings.simulatedSpeedKmh };
+    props.onStart(useTrueDepth ? new TrueDepthSource(opts) : new LiveSource(opts));
   };
 
   return (
@@ -55,6 +64,12 @@ export function Home(props: {
       <button className="rounded-2xl bg-emerald-500 p-6 text-2xl font-bold text-slate-900" onClick={start}>
         Start drive
       </button>
+      {useTrueDepth && (
+        <p className="text-center text-xs text-slate-400">
+          Face sensor: iPhone TrueDepth (beta). Calibration adds two short steps: eyes closed, then mouth wide
+          open.
+        </p>
+      )}
       <button className="rounded-xl bg-slate-700 p-4 text-lg" onClick={props.onReplay}>
         Replay a recorded session
       </button>
@@ -87,6 +102,27 @@ export function Home(props: {
               <option value="80">80 km/h</option>
             </select>
           </label>
+          {td?.supported && (
+            <label className="flex items-center justify-between gap-3">
+              <span>
+                Face sensor
+                <span className="block text-xs text-slate-400">
+                  iPhone TrueDepth uses Apple's face tracking (numbers only, no images). It still needs some
+                  light: test it at night before relying on it.
+                </span>
+              </span>
+              <select
+                className="rounded bg-slate-700 p-2"
+                value={settings.faceSensor ?? 'camera'}
+                onChange={(e) =>
+                  props.onSettings({ ...settings, faceSensor: e.target.value as 'camera' | 'truedepth' })
+                }
+              >
+                <option value="camera">Camera</option>
+                <option value="truedepth">iPhone TrueDepth</option>
+              </select>
+            </label>
+          )}
           <label className="flex items-center justify-between gap-3">
             <span>
               AI eye check (beta)

@@ -23,6 +23,11 @@ export interface Settings {
   showDebug: boolean;
   /** AI eye check: eye-state model as a second opinion on eye closure (missing = on). */
   eyeModel?: boolean;
+  /**
+   * Face sensor (iOS app only): 'camera' = front camera + MediaPipe (default, same as the PWA);
+   * 'truedepth' = iPhone TrueDepth / ARKit face tracking. Ignored where TrueDepth is unavailable.
+   */
+  faceSensor?: 'camera' | 'truedepth';
   /** Demo only: let a replay send a real SOS (shows the SOS on the dashboard during the pitch). */
   allowReplaySos?: boolean;
   /** Sajag cloud (optional). Without it the app works fully offline and nothing is synced. */

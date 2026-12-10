@@ -35,6 +35,8 @@ export function DriveScreen({
   const [now, setNow] = useState(performance.now());
   const [rate, setRate] = useState(1);
   const [sosNotified, setSosNotified] = useState<number | null | 'sending'>(null);
+  const [logMsg, setLogMsg] = useState<string | null>(null);
+  const trueDepth = source.face === 'truedepth';
   const session = useRef<DriveSession | null>(null);
   const previewRef = useRef<HTMLDivElement>(null);
 
@@ -83,6 +85,7 @@ export function DriveScreen({
     const s = session.current;
     if (!s) return;
     if (s.recorder.active) await toggleRecording();
+    if (s.view.trueDepth?.logging) await toggleTrueDepthLog();
     const summary = await s.end();
     onEnd(summary, source.kind === 'replay' ? s.report : undefined);
   };
@@ -100,11 +103,30 @@ export function DriveScreen({
     download(`sajag_${stamp}_meta.json`, JSON.stringify(rec.meta, null, 2), 'application/json');
   };
 
+  const toggleTrueDepthLog = async () => {
+    const s = session.current;
+    if (!s) return;
+    if (!s.view.trueDepth?.logging) {
+      setLogMsg(null);
+      return s.startTrueDepthLog();
+    }
+    try {
+      const path = await s.stopTrueDepthLog();
+      if (path) setLogMsg(`Log saved in Files › On My iPhone › Sajag (${path.split('/').pop()}).`);
+    } catch (e) {
+      setLogMsg(`Could not save the log: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
   if (!view || view.phase === 'loading') {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
         <div className="h-10 w-10 animate-spin rounded-full border-4 border-emerald-400 border-t-transparent" />
-        <p>Starting camera and loading the face model…</p>
+        <p>
+          {trueDepth
+            ? 'Starting iPhone TrueDepth face tracking…'
+            : 'Starting camera and loading the face model…'}
+        </p>
       </div>
     );
   }
@@ -152,6 +174,7 @@ export function DriveScreen({
             {snap?.mode === 'full' ? 'AI mode' : 'Basic mode'}
           </span>
           {source.kind === 'replay' && <span className="rounded bg-indigo-700 px-2 py-1">REPLAY</span>}
+          {trueDepth && <span className="rounded bg-sky-700 px-2 py-1">TrueDepth</span>}
           {settings.simulatedSpeedKmh != null && source.kind === 'live' && (
             <span className="rounded bg-fuchsia-700 px-2 py-1">
               SIMULATED {settings.simulatedSpeedKmh} km/h
@@ -164,9 +187,21 @@ export function DriveScreen({
 
       {view.phase === 'calibrating' ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center">
-          <div ref={previewRef} className="h-48 w-36 overflow-hidden rounded-xl bg-black" />
+          {trueDepth ? (
+            <div className="flex h-24 w-48 items-center justify-center rounded-xl bg-black text-sm text-slate-300">
+              TrueDepth: {view.face?.faceFound ? 'face tracked' : 'no face'}
+            </div>
+          ) : (
+            <div ref={previewRef} className="h-48 w-36 overflow-hidden rounded-xl bg-black" />
+          )}
           <h2 className="text-2xl font-bold">Calibrating…</h2>
-          <p className="text-slate-300">Car still, look at the road ahead for 10 seconds.</p>
+          <p className="text-slate-300">
+            {view.calibStep === 'eyes_closed'
+              ? 'Close your eyes until you hear the next instruction.'
+              : view.calibStep === 'mouth_open'
+                ? 'Open your mouth wide, like a yawn, until you hear the next instruction.'
+                : 'Car still, look at the road ahead for 10 seconds.'}
+          </p>
           <div className="h-3 w-64 overflow-hidden rounded-full bg-slate-700">
             <div
               className="h-full bg-emerald-400 transition-all"
@@ -182,10 +217,12 @@ export function DriveScreen({
         <div className="flex flex-1 flex-col items-center gap-3 overflow-hidden px-4">
           <div className="relative">
             <Gauge value={snap?.risk ?? 0} color={ui.ring} label={ui.label} />
-            <div
-              ref={previewRef}
-              className="absolute -right-16 top-0 h-24 w-16 overflow-hidden rounded-lg bg-black opacity-80"
-            />
+            {!trueDepth && (
+              <div
+                ref={previewRef}
+                className="absolute -right-16 top-0 h-24 w-16 overflow-hidden rounded-lg bg-black opacity-80"
+              />
+            )}
           </div>
           {(snap?.noFaceMs ?? 0) >= NO_FACE_WARN_MOVING_MS && (
             <div className="w-full rounded-xl bg-amber-500/90 px-4 py-2 text-center font-semibold text-slate-900">
@@ -268,6 +305,20 @@ export function DriveScreen({
               {w}
             </p>
           ))}
+          {view.trueDepth?.logging && (
+            <div className="flex w-full flex-wrap gap-1 text-xs">
+              {NIGHT_TEST_MARKS.map((m) => (
+                <button
+                  key={m}
+                  className="rounded bg-sky-800 px-2 py-1"
+                  onClick={() => session.current?.markTrueDepthLog(m)}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          )}
+          {logMsg && <p className="text-xs text-sky-300">{logMsg}</p>}
           {debug && <DebugPanel view={view} />}
         </div>
       )}
@@ -287,7 +338,12 @@ export function DriveScreen({
         <button className="rounded-lg bg-slate-700 px-4 py-2" onClick={end}>
           End trip
         </button>
-        {source.kind === 'live' && view.phase === 'driving' && (
+        {trueDepth && view.phase === 'driving' && (
+          <button className="rounded-lg bg-slate-700 px-4 py-2" onClick={toggleTrueDepthLog}>
+            {view.trueDepth?.logging ? 'Save night-test log' : 'Night-test log'}
+          </button>
+        )}
+        {source.kind === 'live' && !trueDepth && view.phase === 'driving' && (
           <button className="rounded-lg bg-slate-700 px-4 py-2" onClick={toggleRecording}>
             {view.recording ? 'Stop recording' : 'Record session'}
           </button>
@@ -328,14 +384,46 @@ function Bar({ label, value }: { label: string; value: number }) {
   );
 }
 
+/** Conditions the tester taps while the night-test log runs (they are written into the log). */
+const NIGHT_TEST_MARKS = [
+  'Lights on',
+  'Dim',
+  'Cabin dark',
+  'Pitch dark',
+  'Headlight glare',
+  'Eyes closed test',
+];
+
 function DebugPanel({ view }: { view: SessionView }) {
   const f = view.face;
   const s = view.snapshot;
-  const n = (x: number | undefined, d = 2) => (x == null ? '--' : x.toFixed(d));
+  const m = s?.faceMetrics;
+  const td = view.trueDepth;
+  const tp = view.trueDepthProfile;
+  const n = (x: number | null | undefined, d = 2) => (x == null || !Number.isFinite(x) ? '--' : x.toFixed(d));
   return (
     <div className="grid w-full grid-cols-3 gap-1 rounded-lg bg-black/50 p-2 font-mono text-[11px]">
-      <span>EAR {n(f?.ear, 3)}</span>
-      <span>MAR {n(f?.mar, 3)}</span>
+      {f?.source === 'truedepth' ? (
+        <>
+          <span>blink {n(f.eyeClosure, 2)}</span>
+          <span>jaw {n(f.jawOpen, 2)}</span>
+          <span>light {n(f.ambientIntensity, 0)} lm</span>
+          <span>closed≥{n(tp?.eyeClosedThreshold)}</span>
+          <span>yawn≥{n(tp?.yawnJawThreshold)}</span>
+          <span>tracked {n((td?.trackedRatio10s ?? 0) * 100, 0)}%</span>
+        </>
+      ) : (
+        <>
+          <span>EAR {n(f?.ear, 3)}</span>
+          <span>MAR {n(f?.mar, 3)}</span>
+        </>
+      )}
+      <span>blinks {n(m?.blinksPerMin, 0)}/min</span>
+      <span>closure {n(m?.currentClosureMs, 0)} ms</span>
+      <span>max {n(m?.longestClosureMs, 0)} ms</span>
+      <span>yawns {m?.yawns ?? '--'} / 5 min</span>
+      <span>yawn {n(m?.meanYawnMs, 0)} ms</span>
+      <span>nods {n(m?.nodsPerMin, 1)}/min</span>
       <span>PERCLOS {n((s?.perclos ?? 0) * 100, 0)}%</span>
       <span>yaw {n(f?.yawDeg, 0)}°</span>
       <span>pitch {n(f?.pitchDeg, 0)}°</span>

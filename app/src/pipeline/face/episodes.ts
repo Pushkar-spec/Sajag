@@ -20,6 +20,7 @@ export interface FaceContext {
     | 'neutralPitchDeg'
     | 'neutralRollDeg'
     | 'eyeModelThreshold'
+    | 'trueDepth'
   >;
   newId?: () => string;
 }
@@ -43,6 +44,12 @@ export interface FaceState {
   lookAway: Episode | null;
   faceLost: Episode | null;
   longBlinkTimes: number[];
+  /** Every closure that ended (any length, blinks included): end time and duration, last 5 min. */
+  closureEnds: number[];
+  closureMs: number[];
+  /** Yawn episodes that ended: end time and duration, last 5 min. */
+  yawnEnds: number[];
+  yawnMs: number[];
   yawnTimes: number[];
   nodTimes: number[];
   microsleepTimes: number[];
@@ -67,6 +74,10 @@ export function createFaceState(): FaceState {
     lookAway: null,
     faceLost: null,
     longBlinkTimes: [],
+    closureEnds: [],
+    closureMs: [],
+    yawnEnds: [],
+    yawnMs: [],
     yawnTimes: [],
     nodTimes: [],
     microsleepTimes: [],
@@ -95,6 +106,27 @@ export function isEyeClosed(
   if (!ruleClosed || f.pEyesClosed == null || modelThreshold == null || !modelUsable) return ruleClosed;
   if (f.ear < T.EYE_MODEL_CLEAR_CLOSURE_RATIO * threshold) return true;
   return f.pEyesClosed >= modelThreshold;
+}
+
+/**
+ * TrueDepth frames (ARKit coefficients) use the driver's TrueDepth cut-offs; camera frames use
+ * the EAR rule + optional eye model above. A TrueDepth frame without TrueDepth calibration is
+ * never called closed: there is no valid cut-off to compare it with.
+ */
+function eyesClosedFor(f: FaceFeatures, profile: FaceContext['profile'], frontal: boolean): boolean {
+  if (f.source === 'truedepth') {
+    const td = profile.trueDepth;
+    return td != null && f.eyeClosure != null && f.eyeClosure >= td.eyeClosedThreshold;
+  }
+  return isEyeClosed(f, profile.earClosedThreshold, profile.eyeModelThreshold ?? null, frontal);
+}
+
+function yawningFor(f: FaceFeatures, profile: FaceContext['profile']): boolean {
+  if (f.source === 'truedepth') {
+    const cut = profile.trueDepth?.yawnJawThreshold;
+    return cut != null && f.jawOpen != null && f.jawOpen >= cut;
+  }
+  return f.mar > profile.marClosed + T.YAWN_MAR_DELTA || (f.pYawn != null && f.pYawn > T.YAWN_P_MODEL);
 }
 
 function pushPerclos(s: FaceState, t: number, closed: boolean) {
@@ -214,12 +246,7 @@ export function stepFace(s: FaceState, f: FaceFeatures, ctx: FaceContext): Detec
     Math.abs(rollRel) <= T.EYE_MODEL_MAX_ROLL_DEG &&
     Math.abs(yawRel) <= T.EYE_MODEL_MAX_YAW_DEG &&
     Math.abs(pitchRel) <= T.EYE_MODEL_MAX_PITCH_DEG;
-  const closed = isEyeClosed(
-    f,
-    ctx.profile.earClosedThreshold,
-    ctx.profile.eyeModelThreshold ?? null,
-    frontal,
-  );
+  const closed = eyesClosedFor(f, ctx.profile, frontal);
   s.lastFaceT = t;
   if (closed) s.lastClosedT = t;
   if (Math.abs(rollRel) >= T.HEAD_DROP_ROLL_DEG || pitchRel <= -T.HEAD_DROP_PITCH_DEG) s.lastTiltT = t;
@@ -238,18 +265,23 @@ export function stepFace(s: FaceState, f: FaceFeatures, ctx: FaceContext): Detec
   }
 
   // ---- Yawn ----
-  const yawning =
-    f.mar > ctx.profile.marClosed + T.YAWN_MAR_DELTA || (f.pYawn != null && f.pYawn > T.YAWN_P_MODEL);
+  const yawning = yawningFor(f, ctx.profile);
+  // Peak is in the source's own units: MAR for the camera, jawOpen (0–1) for TrueDepth.
+  const mouth = f.source === 'truedepth' ? (f.jawOpen ?? 0) : f.mar;
   if (yawning) {
-    if (!s.yawn) s.yawn = { id: newId(), start: t, peak: f.mar, emitted: false };
-    s.yawn.peak = Math.max(s.yawn.peak, f.mar);
+    if (!s.yawn) s.yawn = { id: newId(), start: t, peak: mouth, emitted: false };
+    s.yawn.peak = Math.max(s.yawn.peak, mouth);
     if (!s.yawn.emitted && t - s.yawn.start >= T.YAWN_HOLD_MS) {
       s.yawn.emitted = true;
       s.yawnTimes.push(t);
       out.push(ev(s.yawn, 'yawn', t, 0.5, false));
     }
   } else if (s.yawn) {
-    if (s.yawn.emitted) out.push(ev(s.yawn, 'yawn', t, 0.5, true));
+    if (s.yawn.emitted) {
+      out.push(ev(s.yawn, 'yawn', t, 0.5, true));
+      s.yawnEnds.push(t);
+      s.yawnMs.push(t - s.yawn.start);
+    }
     s.yawn = null;
   }
 
@@ -305,10 +337,74 @@ function endClosure(s: FaceState, t: number): DetectorEvent[] {
   const c = s.closure!;
   s.closure = null;
   const d = t - c.start;
+  s.closureEnds.push(t);
+  s.closureMs.push(d);
   if (d >= T.MICROSLEEP_MS) return [ev(c, 'microsleep', t, d / (2 * T.MICROSLEEP_MS), true)];
   if (d >= T.LONG_BLINK_MS) {
     s.longBlinkTimes.push(t);
     return [ev(c, 'long_blink', t, d / T.MICROSLEEP_MS, true)];
   }
   return [];
+}
+
+// ---------------------------------------------------------------- temporal metrics (read-only)
+
+/** Drops entries of the paired (time, value) arrays older than the window. */
+function prunePairs(times: number[], values: number[], t: number, windowMs: number) {
+  while (times.length && times[0] < t - windowMs) {
+    times.shift();
+    values.shift();
+  }
+}
+
+/**
+ * Temporal fatigue measurements over recent history, for the debug panel, the night-test log
+ * and trip review. Read-only: the fusion score keeps using only PERCLOS, long blinks, yawns and
+ * nods (docs/SCORING_AND_ALERTS.md §4); blink rate is reported, not scored, because the repo has
+ * no validated blink-rate threshold. Window lengths reuse PERCLOS_WINDOW_MS (60 s) and
+ * EPISODE_COUNT_WINDOW_MS (5 min). A value is null until its window has enough face history.
+ */
+export interface FaceTemporalMetrics {
+  /** Fraction (0–1) of face frames with eyes closed over the last 60 s. */
+  perclos: number | null;
+  /** Closures that ended in the last 60 s, per minute (normal blinks included). */
+  blinksPerMin: number | null;
+  /** Mean duration of the closures that ended in the last 60 s, ms. */
+  meanClosureMs: number | null;
+  /** Longest closure that ended in the last 5 min, ms. */
+  longestClosureMs: number | null;
+  /** Duration of the closure in progress right now (0 when eyes are open), ms. */
+  currentClosureMs: number;
+  /** Yawns (≥ YAWN_HOLD_MS) that ended in the last 5 min. */
+  yawns: number;
+  /** Mean duration of those yawns, ms. */
+  meanYawnMs: number | null;
+  /** Duration of the yawn in progress right now (0 when not yawning), ms. */
+  currentYawnMs: number;
+  /** Head nods in the last 5 min, per minute. */
+  nodsPerMin: number;
+}
+
+export function temporalMetrics(s: FaceState, t: number): FaceTemporalMetrics {
+  prunePairs(s.closureEnds, s.closureMs, t, T.EPISODE_COUNT_WINDOW_MS);
+  prunePairs(s.yawnEnds, s.yawnMs, t, T.EPISODE_COUNT_WINDOW_MS);
+  const covered = perclosCoverageMs(s) >= T.PERCLOS_MIN_COVERAGE_MS;
+  const recent: number[] = [];
+  for (let i = 0; i < s.closureEnds.length; i++) {
+    if (s.closureEnds[i] >= t - T.PERCLOS_WINDOW_MS) recent.push(s.closureMs[i]);
+  }
+  const coverMin = Math.min(perclosCoverageMs(s), T.PERCLOS_WINDOW_MS) / 60_000;
+  const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+  const { nods } = countsInWindow(s, t);
+  return {
+    perclos: covered ? perclos(s) : null,
+    blinksPerMin: covered ? recent.length / coverMin : null,
+    meanClosureMs: covered ? mean(recent) : null,
+    longestClosureMs: s.closureMs.length ? Math.max(...s.closureMs) : null,
+    currentClosureMs: s.closure ? Math.max(0, t - s.closure.start) : 0,
+    yawns: s.yawnMs.length,
+    meanYawnMs: mean(s.yawnMs),
+    currentYawnMs: s.yawn ? Math.max(0, t - s.yawn.start) : 0,
+    nodsPerMin: nods / (T.EPISODE_COUNT_WINDOW_MS / 60_000),
+  };
 }

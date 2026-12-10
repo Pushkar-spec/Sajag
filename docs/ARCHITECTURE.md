@@ -88,6 +88,12 @@ stateDiagram-v2
 4. **`episodes`**: Turns per-frame features into events: long blink, micro-sleep, yawn, head nod, looking away / at phone.
 5. **`fatigue_score`**: 0–100, decays over time. Formula in `SCORING_AND_ALERTS.md`.
 
+**Alternative face source (experimental, iOS app only):** on an iPhone with Face ID, the Capacitor
+iOS app can replace steps 1–3 with ARKit TrueDepth face tracking (`sources/TrueDepthSource.ts`).
+It sends numbers only (blend-shape coefficients and head pose), skips the RGB eye-state model, and
+feeds the same `episodes` step through per-driver cut-offs. It is not guaranteed to work in total
+darkness. See [`IPHONE_TRUEDEPTH.md`](IPHONE_TRUEDEPTH.md).
+
 ### M2 · Risky Driving (IMU + GPS)
 
 ```mermaid

@@ -16,7 +16,9 @@ import {
   perclos,
   perclosCoverageMs,
   stepFace,
+  temporalMetrics,
   type FaceState,
+  type FaceTemporalMetrics,
 } from '../pipeline/face/episodes';
 import {
   createAxisState,
@@ -72,6 +74,8 @@ export interface EngineSnapshot extends RiskState {
   countdownEndsAt: number | null;
   sosSent: boolean;
   face: FaceFeatures | null;
+  /** Eye-closure, blink, PERCLOS, yawn and nod measurements over time (display only). */
+  faceMetrics: FaceTemporalMetrics;
   vehicle: { fwdG: number; latG: number; upG: number };
   forwardLearned: boolean;
   distanceKm: number;
@@ -475,6 +479,7 @@ export class Engine {
       countdownEndsAt: this.ladder.countdownEndsAt,
       sosSent: this.ladder.sosSent,
       face: this.lastFace,
+      faceMetrics: temporalMetrics(this.face, this.t),
       vehicle: this.motion.last,
       forwardLearned: this.axis.forwardLearned,
       distanceKm: this.distanceM / 1000,

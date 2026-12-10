@@ -16,6 +16,11 @@ export interface LiveOptions {
   /** Parked demo only: publish a fixed GPS speed every second instead of trusting GPS speed. */
   simulatedSpeedKmh?: number | null;
   width?: number;
+  /**
+   * false: motion + GPS only, no camera (TrueDepthSource supplies the face instead, because
+   * ARKit and the web camera cannot use the front camera at the same time). Default true.
+   */
+  camera?: boolean;
 }
 
 /** Must be called from a user tap on iOS before motion events are delivered. */
@@ -53,6 +58,11 @@ export class LiveSource implements SignalSource {
 
   async start(bus: SampleBus): Promise<void> {
     this.stopped = false;
+    if (this.opts.camera !== false) await this.startCamera(bus);
+    this.startSensors(bus);
+  }
+
+  private async startCamera(bus: SampleBus) {
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: { facingMode: 'user', width: { ideal: this.opts.width ?? 640 }, height: { ideal: 480 } },
@@ -77,7 +87,9 @@ export class LiveSource implements SignalSource {
       };
       this.frameHandle = requestAnimationFrame(loop);
     }
+  }
 
+  private startSensors(bus: SampleBus) {
     // ---- Motion ----
     this.onMotion = (e: DeviceMotionEvent) => {
       const g = e.accelerationIncludingGravity;

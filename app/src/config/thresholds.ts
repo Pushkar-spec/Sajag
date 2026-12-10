@@ -16,6 +16,9 @@
  * - 2026-12-06: phone test: speeding and driving alerts also went quiet after I'M OK. Every new
  *   risk event (face, driving or speeding) now ends the cooldown and repeats the L1 cue; ongoing
  *   speeding counts again every SPEEDING_REMIND_MS.
+ * - 2026-12-10: iPhone TrueDepth (ARKit) face source added (TD_*). Durations, windows and head
+ *   pose limits are shared with the camera path; only the eye / jaw cut-offs differ, and those
+ *   are per driver from a guided calibration. NOT validated on recorded drives yet.
  */
 
 // ---------- Calibration (§1) ----------
@@ -88,6 +91,36 @@ export const EYE_MODEL_MAX_LATENCY_MS = 80;
  * looking DOWN is negative. Verify on the first real device test (Go/No-Go gate).
  */
 export const PITCH_SIGN = -1;
+
+// ---------- iPhone TrueDepth / ARKit face source (docs/IPHONE_TRUEDEPTH.md) ----------
+// ARKit blend shapes are 0–1 coefficients, not EAR / MAR, so the EAR / MAR cut-offs above do not
+// apply. Every duration, window and head-pose limit above (LONG_BLINK_MS, MICROSLEEP_MS,
+// PERCLOS_WINDOW_MS, YAWN_HOLD_MS, HEAD_NOD_*, LOOK_AWAY_*, ...) is reused unchanged.
+/**
+ * Eye counts as closed when it is at least this fraction of the way from the driver's own open
+ * level to their own closed level (both measured in calibration). 0.8 is the standard PERCLOS
+ * "P80" definition (eyelid ≥ 80 % closed). It is a definition, not a value validated on ARKit.
+ */
+export const TD_EYE_CLOSED_FRACTION = 0.8;
+/**
+ * Yawning when jawOpen is at least this fraction of the way from the driver's neutral jaw to
+ * their deliberate wide-open jaw: the midpoint between the two measured levels. PROVISIONAL,
+ * not validated; YAWN_HOLD_MS (2 s) still has to pass, so talking does not count.
+ */
+export const TD_YAWN_FRACTION = 0.5;
+/** Guided calibration steps after the 10 s look-ahead: eyes closed, then mouth wide open. */
+export const TD_CALIB_STEP_MS = 5000;
+/** Samples before this point of a step are ignored (spoken instruction + reaction time). */
+export const TD_CALIB_STEP_SETTLE_MS = 2500;
+/** A guided step needs at least this many tracked frames after settling. */
+export const TD_CALIB_MIN_STEP_FRAMES = 15;
+/** Plugin event rate requested from ARKit (it runs at up to 60 Hz). */
+export const TD_MAX_RATE_HZ = 30;
+/**
+ * Sign applied to ARKit's face pitch (camera space) so that looking DOWN is negative.
+ * Derived from ARKit's axes (docs); verify on the first device test like PITCH_SIGN.
+ */
+export const TD_PITCH_SIGN = -1;
 
 // ---------- Fatigue score F (§4) ----------
 export const F_W_PERCLOS = 0.45;

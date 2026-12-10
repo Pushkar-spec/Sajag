@@ -12,23 +12,41 @@ import {
   finishCalibration,
   progress,
 } from '../calibration/calibrator';
+import {
+  addTdFrame,
+  createTdCalibBuffer,
+  finishTdCalibration,
+  tdStepProgress,
+  type TdCalibBuffer,
+} from '../calibration/trueDepthCalibration';
 import { AlertManager } from '../alerts/AlertManager';
 import { EyeStateModel, type EyeModelStatus } from '../pipeline/face/EyeStateModel';
 import { FaceTracker } from '../pipeline/face/FaceTracker';
 import { SpeedLimitService } from '../pipeline/speed/speedLimit';
 import { SampleBus, type SignalSource } from '../sources/SampleBus';
 import { SessionRecorder } from '../sources/SessionRecorder';
+import type { TrueDepthSource, TrueDepthStats } from '../sources/TrueDepthSource';
+import { SajagTrueDepth } from '../native/trueDepth';
 import { idbLimitCache, putEvent, putTrip, saveCalibration } from '../sync/db';
 import type { CalibrationProfile, FaceFeatures, Language, RiskState, Sample, TripSummary } from '../types';
 import { Engine, type EngineSnapshot } from './Engine';
 
 export type Phase = 'loading' | 'calibrating' | 'driving' | 'ended' | 'error';
+/** Calibration step: 'look' for every source; TrueDepth adds two short guided steps. */
+export type CalibStep = 'look' | 'eyes_closed' | 'mouth_open';
 
 export interface SessionView {
   phase: Phase;
   calibProgress: number;
   calibHint: string | null;
   calibWarnings: string[];
+  calibStep: CalibStep;
+  /** Face sensor of this trip. */
+  faceSource: 'camera' | 'truedepth';
+  /** TrueDepth only: tracking quality for the debug panel / night test. */
+  trueDepth: (TrueDepthStats & { logging: boolean }) | null;
+  /** TrueDepth only: this driver's calibrated cut-offs. */
+  trueDepthProfile: CalibrationProfile['trueDepth'] | null;
   snapshot: EngineSnapshot | null;
   face: FaceFeatures | null;
   fps: number;
@@ -67,6 +85,13 @@ export class DriveSession {
   private engine: Engine | null = null;
   private eyeModel: EyeStateModel | null = null;
   private calib = createCalibrationBuffer();
+  /** TrueDepth guided steps, after the look-ahead step succeeded. */
+  private td: {
+    buf: TdCalibBuffer;
+    base: CalibrationProfile;
+    look: FaceFeatures[];
+    warnings: string[];
+  } | null = null;
   private unsub: (() => void) | null = null;
   private wakeLock: WakeLockSentinel | null = null;
   private viewTimer: ReturnType<typeof setInterval> | null = null;
@@ -81,6 +106,10 @@ export class DriveSession {
     calibProgress: 0,
     calibHint: null,
     calibWarnings: [],
+    calibStep: 'look',
+    faceSource: 'camera',
+    trueDepth: null,
+    trueDepthProfile: null,
     snapshot: null,
     face: null,
     fps: 0,
@@ -106,6 +135,10 @@ export class DriveSession {
     return this.opts.source.kind === 'replay';
   }
 
+  private get trueDepthSource(): TrueDepthSource | null {
+    return this.opts.source.face === 'truedepth' ? (this.opts.source as TrueDepthSource) : null;
+  }
+
   private update(p: Partial<SessionView>) {
     this.view = { ...this.view, ...p };
     this.opts.onView(this.view);
@@ -114,10 +147,13 @@ export class DriveSession {
   /** Call from the Start tap: unlocks audio, then loads the model and starts the source. */
   async start() {
     this.alerts.unlock();
+    const td = this.trueDepthSource != null;
+    if (td) this.update({ faceSource: 'truedepth' });
     try {
       // The eye model loads in the background: the trip never waits for it, and if it is not
       // ready before calibration ends it stays off for this trip (rules only).
-      if (this.opts.eyeModel !== false) {
+      // TrueDepth trips never load it: it needs RGB eye crops, and ARKit sends numbers only.
+      if (this.opts.eyeModel !== false && !td) {
         const m = new EyeStateModel();
         this.eyeModel = m;
         void m.load().then(() => {
@@ -126,7 +162,7 @@ export class DriveSession {
           if (m.status === 'ready' && this.eyeModel === m && early) this.tracker.eyeModel = m;
         });
       }
-      await this.tracker.init();
+      if (!td) await this.tracker.init();
       this.unsub = this.bus.subscribe((s) => this.onSample(s));
       // Replay wall clock: map session time 0 to "now" so night factor etc. follow the clock.
       if (this.replay) this.wallOffset = Date.now();
@@ -152,6 +188,7 @@ export class DriveSession {
 
   private onSample(s: Sample) {
     if (s.kind === 'frame') return this.onFrame(s.t, s.frame);
+    if (s.kind === 'face') return this.onFeatures(s.features);
     if (s.kind === 'motion' && !this.view.motionSeen) this.update({ motionSeen: true });
     if (this.recorder.active) this.recorder.add(s);
     if (this.view.phase === 'calibrating') {
@@ -181,7 +218,14 @@ export class DriveSession {
     this.lastFrameProcessed = t;
     const f = this.tracker.process(video, t);
     if (!f) return;
+    this.onFeatures(f);
+  }
+
+  /** One frame of face features, from MediaPipe (camera) or ARKit (TrueDepth). */
+  private onFeatures(f: FaceFeatures) {
+    const t = f.t;
     this.view.face = f;
+    if (this.view.phase === 'calibrating' && this.td) return this.onTdCalibFrame(f);
     if (this.view.phase === 'calibrating') {
       addFrame(this.calib, f);
       const p = progress(this.calib, t);
@@ -193,6 +237,7 @@ export class DriveSession {
   }
 
   private finishCalibration() {
+    const look = this.calib.frames;
     const r = finishCalibration(this.calib, new Date(), { ignoreMotionGates: this.replay });
     this.calib = createCalibrationBuffer();
     if (!r.ok) {
@@ -200,15 +245,51 @@ export class DriveSession {
       this.update({ calibProgress: 0, calibHint: r.hint });
       return;
     }
+    if (this.trueDepthSource) {
+      // TrueDepth: two short guided steps measure this driver's closed-eye and yawn levels.
+      this.td = { buf: createTdCalibBuffer(), base: r.profile, look, warnings: r.warnings };
+      this.alerts.say('calib_eyes_closed', true);
+      this.update({ calibStep: 'eyes_closed', calibProgress: 0, calibHint: null });
+      return;
+    }
+    this.beginDriving(r.profile, r.warnings);
+  }
+
+  private onTdCalibFrame(f: FaceFeatures) {
+    const td = this.td!;
+    const step = addTdFrame(td.buf, f);
+    if (step === 'next') {
+      this.alerts.say('calib_mouth_open', true);
+      this.update({ calibStep: 'mouth_open', calibProgress: 0 });
+      return;
+    }
+    if (step === 'continue') {
+      const p = tdStepProgress(td.buf, f.t);
+      if (Math.abs(p - this.view.calibProgress) > 0.02) this.update({ calibProgress: p });
+      return;
+    }
+    this.td = null;
+    const r = finishTdCalibration(td.base, td.look, td.buf);
+    if (!r.ok) {
+      this.alerts.say('calib_face', true);
+      this.update({ calibStep: 'look', calibProgress: 0, calibHint: r.hint });
+      return;
+    }
+    this.update({ trueDepthProfile: r.trueDepth });
+    this.beginDriving(r.profile, [...td.warnings, ...r.warnings]);
+  }
+
+  private beginDriving(profile: CalibrationProfile, warnings: string[]) {
     this.alerts.say('calib_done', true);
-    if (!this.replay) void saveCalibration(r.profile);
-    this.startEngine(r.profile);
+    if (!this.replay) void saveCalibration(profile);
+    this.startEngine(profile);
     this.update({
       phase: 'driving',
+      calibStep: 'look',
       calibProgress: 1,
       calibHint: null,
-      calibWarnings: r.warnings,
-      eyeModel: { ...this.eyeModelView(), threshold: r.profile.eyeModelThreshold ?? null },
+      calibWarnings: warnings,
+      eyeModel: { ...this.eyeModelView(), threshold: profile.eyeModelThreshold ?? null },
     });
   }
 
@@ -237,9 +318,11 @@ export class DriveSession {
   }
 
   private publishSnapshot() {
+    const td = this.trueDepthSource;
     this.update({
       snapshot: this.engine?.snapshot() ?? null,
-      fps: this.tracker.fps,
+      fps: td ? td.stats().framesPerSec : this.tracker.fps,
+      trueDepth: td ? { ...td.stats(), logging: td.logging } : null,
       recording: this.recorder.active,
       eyeModel: this.eyeModelView(),
     });
@@ -258,6 +341,26 @@ export class DriveSession {
       this.recorder.start(stream);
       this.update({ recording: true });
     }
+  }
+
+  /** TrueDepth night test: start / stop the on-device metrics log (numbers only). */
+  startTrueDepthLog() {
+    this.trueDepthSource?.startLog();
+    this.publishSnapshot();
+  }
+
+  markTrueDepthLog(label: string) {
+    this.trueDepthSource?.mark(label);
+  }
+
+  /** Saves the log to the app's Documents folder (Files app) and returns its path. */
+  async stopTrueDepthLog(): Promise<string | null> {
+    const text = this.trueDepthSource?.stopLog() ?? null;
+    this.publishSnapshot();
+    if (!text) return null;
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const { path } = await SajagTrueDepth.saveLog({ name: `sajag-truedepth-${stamp}.jsonl`, text });
+    return path;
   }
 
   async stopRecording() {

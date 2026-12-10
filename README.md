@@ -110,6 +110,7 @@ Open the app → **Replay** → pick a sample session from `replays/` (for examp
 | [`docs/SCORING_AND_ALERTS.md`](docs/SCORING_AND_ALERTS.md) | EAR / PERCLOS / MAR / head pose, driving rules, risk score, alert ladder |
 | [`docs/DEMO_AND_EVALUATION.md`](docs/DEMO_AND_EVALUATION.md) | Safe testing, replay mode, scenario library, evaluation tables, pitch script |
 | [`docs/ROADMAP_AND_TASKS.md`](docs/ROADMAP_AND_TASKS.md) | Day-by-day plan, workstreams, feature-cut hierarchy |
+| [`docs/IPHONE_TRUEDEPTH.md`](docs/IPHONE_TRUEDEPTH.md) | Experimental iOS app with iPhone TrueDepth (ARKit) face tracking: design, limits, Mac + iPhone test steps |
 
 ---
 

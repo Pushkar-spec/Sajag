@@ -28,3 +28,11 @@ head pose, g-forces, fps) for the Go/No-Go check, and a *simulated speed* switch
 | `src/sync/` | IndexedDB stores |
 | `src/config/` | `thresholds.ts` (every tunable number), voice prompt text |
 | `src/ui/` | Screens: onboarding, home, calibrate/drive, replay, summary |
+| `src/native/` | Bridge to the iOS app's native plugin (iPhone TrueDepth face tracking) |
+| `ios/` | Capacitor 8 iOS shell for the same build, with `SajagTrueDepthPlugin.swift` (experimental) |
+
+## iOS app with iPhone TrueDepth (experimental)
+
+`npm run build && npx cap sync ios && npx cap open ios` on a Mac with Xcode 26+. The PWA, Android
+and the Vercel deploy are unaffected. Design, limits (it is not guaranteed to work in total
+darkness) and the device test plan: [`docs/IPHONE_TRUEDEPTH.md`](../docs/IPHONE_TRUEDEPTH.md).

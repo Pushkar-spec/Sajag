@@ -17,7 +17,9 @@ export type PromptKey =
   | 'face_missing'
   | 'calib_face'
   | 'calib_stop'
-  | 'calib_done';
+  | 'calib_done'
+  | 'calib_eyes_closed'
+  | 'calib_mouth_open';
 
 export const PROMPTS: Record<'en' | 'hi', Record<PromptKey, string>> = {
   en: {
@@ -32,6 +34,9 @@ export const PROMPTS: Record<'en' | 'hi', Record<PromptKey, string>> = {
     calib_face: 'Please face the road.',
     calib_stop: 'Please stop the car to calibrate.',
     calib_done: 'Calibration done. Drive safely.',
+    calib_eyes_closed: 'Now close your eyes and keep them closed until you hear the next instruction.',
+    calib_mouth_open:
+      'Open your eyes. Now open your mouth wide, like a yawn, and hold it until you hear the next instruction.',
   },
   hi: {
     l1_drowsy: 'आप थके हुए लग रहे हैं। सतर्क रहें।',
@@ -45,6 +50,9 @@ export const PROMPTS: Record<'en' | 'hi', Record<PromptKey, string>> = {
     calib_face: 'कृपया सड़क की ओर देखें।',
     calib_stop: 'कैलिब्रेट करने के लिए कृपया गाड़ी रोकें।',
     calib_done: 'कैलिब्रेशन पूरा हुआ। सुरक्षित चलाएँ।',
+    // Draft Hindi for the iPhone TrueDepth calibration: to be checked by a native speaker.
+    calib_eyes_closed: 'अब अपनी आँखें बंद करें और अगला निर्देश सुनने तक बंद रखें।',
+    calib_mouth_open: 'आँखें खोलें। अब जम्हाई की तरह मुँह पूरा खोलें और अगला निर्देश सुनने तक खुला रखें।',
   },
 };
 

@@ -25,7 +25,12 @@ export type GeoSample = {
   accuracyM: number;
   heading: number | null;
 };
-export type Sample = FrameSample | MotionSample | GeoSample;
+/**
+ * Face features computed outside the web view (iPhone TrueDepth / ARKit, see
+ * sources/TrueDepthSource.ts). Only numbers travel: never an image.
+ */
+export type FaceSample = { kind: 'face'; t: number; features: FaceFeatures };
+export type Sample = FrameSample | MotionSample | GeoSample | FaceSample;
 export type SensorSample = MotionSample | GeoSample;
 
 export type Vec3 = [number, number, number];
@@ -47,7 +52,28 @@ export interface CalibrationProfile {
    * null or missing: the model is off for this profile and eye closure uses EAR alone.
    */
   eyeModelThreshold?: number | null;
+  /**
+   * Set only for a TrueDepth (ARKit) calibration: per-driver cut-offs on ARKit blend-shape
+   * coefficients, which are not on the EAR / MAR scale. Missing or null = camera profile.
+   */
+  trueDepth?: TrueDepthCalibration | null;
   quality: 'good' | 'low_light' | 'no_face' | 'moving';
+}
+
+/** Per-driver TrueDepth cut-offs (calibration/trueDepthCalibration.ts). All values are 0–1. */
+export interface TrueDepthCalibration {
+  /** Median ARKit eye-blink coefficient while looking ahead with eyes open. */
+  blinkOpen: number;
+  /** Median eye-blink coefficient during the guided "close your eyes" step. */
+  blinkClosed: number;
+  /** Eyes count as closed at or above this coefficient. */
+  eyeClosedThreshold: number;
+  /** Median ARKit jawOpen coefficient while looking ahead. */
+  jawNeutral: number;
+  /** Median jawOpen during the guided "open your mouth wide" step; null = step failed. */
+  jawYawn: number | null;
+  /** Yawning at or above this jawOpen; null = TrueDepth yawn detection is off for this profile. */
+  yawnJawThreshold: number | null;
 }
 
 // ---------- Per-frame face features ----------
@@ -61,6 +87,17 @@ export interface FaceFeatures {
   rollDeg: number;
   pEyesClosed: number | null;
   pYawn: number | null;
+  /** Sensor that produced this frame. Missing = 'camera' (MediaPipe landmarks on RGB frames). */
+  source?: 'camera' | 'truedepth';
+  /**
+   * TrueDepth only: mean of ARKit eyeBlinkLeft/Right (0 = neutral open … 1 = fully closed).
+   * A blend-shape coefficient, NOT an eye aspect ratio. For TrueDepth frames `ear` is NaN.
+   */
+  eyeClosure?: number | null;
+  /** TrueDepth only: ARKit jawOpen coefficient (0–1). NOT a MAR. For TrueDepth frames `mar` is NaN. */
+  jawOpen?: number | null;
+  /** TrueDepth only: ARKit ambient light estimate (lumens, ~1000 = well lit), for the low-light study. */
+  ambientIntensity?: number | null;
 }
 
 // ---------- Events ----------

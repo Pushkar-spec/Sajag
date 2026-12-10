@@ -21,6 +21,11 @@ export class SampleBus {
 export interface SignalSource {
   readonly kind: 'live' | 'replay';
   readonly video: HTMLVideoElement | null;
+  /**
+   * Where face features come from. 'camera' (default): `frame` samples for MediaPipe.
+   * 'truedepth': ready-made `face` samples from the iPhone TrueDepth plugin, no frames.
+   */
+  readonly face?: 'camera' | 'truedepth';
   start(bus: SampleBus): Promise<void>;
   stop(): void;
 }

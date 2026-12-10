@@ -12,6 +12,7 @@ import type { SignalSource } from '../sources/SampleBus';
 import type { ReplaySource } from '../sources/ReplaySource';
 import type { TripSummary } from '../types';
 import { Gauge } from './Gauge';
+import { FaceMonitor } from './FaceMonitor';
 import { sendSos, syncNow } from '../sync/cloud';
 
 const LEVEL_UI = [
@@ -37,6 +38,8 @@ export function DriveScreen({
   const [sosNotified, setSosNotified] = useState<number | null | 'sending'>(null);
   const [logMsg, setLogMsg] = useState<string | null>(null);
   const trueDepth = source.face === 'truedepth';
+  // Face monitor card: open by default on TrueDepth trips, one tap away on camera trips.
+  const [monitor, setMonitor] = useState(trueDepth);
   const session = useRef<DriveSession | null>(null);
   const previewRef = useRef<HTMLDivElement>(null);
 
@@ -305,6 +308,14 @@ export function DriveScreen({
               {w}
             </p>
           ))}
+          <button
+            className="self-start text-xs text-slate-400 underline"
+            onClick={() => setMonitor((v) => !v)}
+            aria-expanded={monitor}
+          >
+            {monitor ? 'Hide face monitor' : 'Show face monitor'}
+          </button>
+          {monitor && <FaceMonitor view={view} />}
           {view.trueDepth?.logging && (
             <div className="flex w-full flex-wrap gap-1 text-xs">
               {NIGHT_TEST_MARKS.map((m) => (

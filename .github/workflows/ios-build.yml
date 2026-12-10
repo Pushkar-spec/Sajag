@@ -1,0 +1,119 @@
+# iOS build for the experimental iPhone TrueDepth app (docs/IPHONE_TRUEDEPTH.md).
+#
+# Output: an UNSIGNED .ipa, uploaded as a workflow artifact. An unsigned .ipa cannot be installed
+# on an iPhone as it is. It is the input for Sideloadly on Windows, which signs it with your own
+# Apple ID on your own PC and installs it (docs/IOS_SIDELOAD_WINDOWS.md).
+#
+# Why unsigned: a free Apple ID ("Personal Team") cannot sign in CI. Its development certificate,
+# private key and 7-day provisioning profile are created by Xcode or a sideloading tool signed in
+# to the Apple ID, for a registered device; Apple's App Store Connect API keys need the paid
+# programme. So this workflow uses no certificates, profiles or secrets at all.
+#
+# Cost: standard GitHub-hosted runners (macos-26 included) are free in public repositories, and
+# usage is billed to the repository owner, not to whoever pushed. Runs are limited to pushes that
+# touch the app on this branch, or a manual run, and a newer push cancels an older run.
+name: iOS build (unsigned IPA)
+
+on:
+  push:
+    branches: [feature/iphone-truedepth-integration]
+    paths:
+      - 'app/**'
+      - 'ml/artifacts/models/eye_state/**'
+      - '.github/workflows/ios-build.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: app
+    env:
+      DERIVED: ${{ github.workspace }}/app/ios/build/DerivedData
+      SPM_DIR: ${{ github.workspace }}/app/ios/build/SourcePackages
+    steps:
+      # 1. Check out the repository.
+      - uses: actions/checkout@v4
+
+      # 2. Install the required dependencies (postinstall copies / downloads the face models).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+
+      # 3. Build the existing web application (same build as the PWA).
+      - run: npm run build
+
+      # 4. Synchronise Capacitor (copies dist/ into the iOS app, writes the Swift package list).
+      - run: npx cap sync ios
+
+      - name: Xcode version (Capacitor 8 needs Xcode 26 or later)
+        run: |
+          xcodebuild -version
+          major=$(xcodebuild -version | awk 'NR==1 {split($2, v, "."); print v[1]}')
+          if [ "$major" -lt 26 ]; then echo "::error::Xcode $major is too old for Capacitor 8"; exit 1; fi
+
+      # 5. Resolve the iOS dependencies (Swift Package Manager), cached between runs.
+      - uses: actions/cache@v4
+        with:
+          path: app/ios/build/SourcePackages
+          key: spm-${{ runner.os }}-${{ hashFiles('app/ios/App/CapApp-SPM/Package.swift') }}
+      - name: Resolve Swift packages
+        run: >
+          xcodebuild -resolvePackageDependencies
+          -project ios/App/App.xcodeproj -scheme App
+          -clonedSourcePackagesDirPath "$SPM_DIR"
+
+      # 6. Build the iOS app with Xcode, for real devices, without code signing.
+      - name: Build (Release, iphoneos, unsigned)
+        run: >
+          xcodebuild build
+          -project ios/App/App.xcodeproj -scheme App
+          -configuration Release
+          -destination 'generic/platform=iOS'
+          -derivedDataPath "$DERIVED"
+          -clonedSourcePackagesDirPath "$SPM_DIR"
+          CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+          COMPILER_INDEX_STORE_ENABLE=NO
+
+      # 7. Export the artifact: Payload/App.app zipped as an .ipa (unsigned).
+      - name: Package unsigned IPA
+        run: |
+          app="$DERIVED/Build/Products/Release-iphoneos/App.app"
+          test -d "$app"
+          echo "Signature check (expected: not signed):"
+          codesign -dv "$app" 2>&1 || true
+          rm -rf ipa && mkdir -p ipa/Payload
+          cp -R "$app" ipa/Payload/
+          (cd ipa && zip -qry ../Sajag-unsigned.ipa Payload)
+          short=$(echo "$GITHUB_SHA" | cut -c1-7)
+          {
+            echo "Sajag iOS build ${short} ($(date -u +%Y-%m-%dT%H:%MZ))"
+            xcodebuild -version | head -1
+            echo
+            echo "UNSIGNED: this file cannot be installed as it is."
+            echo "Sign and install it with Sideloadly and your own Apple ID:"
+            echo "docs/IOS_SIDELOAD_WINDOWS.md in the repository."
+          } > BUILD-INFO.txt
+          ls -l Sajag-unsigned.ipa
+
+      # 8. Upload for download (Actions run page > Artifacts). Kept 14 days.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sajag-ios-unsigned-${{ github.run_number }}
+          path: |
+            app/Sajag-unsigned.ipa
+            app/BUILD-INFO.txt
+          retention-days: 14
+          if-no-files-found: error

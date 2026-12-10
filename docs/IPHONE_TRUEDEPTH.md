@@ -106,7 +106,9 @@ None of this is a validated medical or safety measurement. It is a driver-alertn
 
 ## 5. Temporal measurements (`episodes.ts` › `temporalMetrics`)
 
-Computed for **both** sources from the same detector state, shown in the debug panel:
+Computed for **both** sources from the same detector state, shown in the **Face monitor** card on
+the drive screen (open by default on TrueDepth trips, one tap away on camera trips; no other screen
+changed) and in the debug panel:
 
 | Measurement | Definition |
 | :--- | :--- |
@@ -139,7 +141,14 @@ What the result means for the pitch: if tracking drops out in *Cabin dark* / *Pi
 plainly; the honest fallback is the existing "I can't see your face" warning, plus a small infrared
 light (parked idea, see project notes) or a dim cabin light.
 
-## 7. Build and test on a Mac + iPhone
+## 7. Build and test on an iPhone
+
+**No Mac (Windows):** GitHub Actions builds an unsigned `.ipa` (`.github/workflows/ios-build.yml`),
+and Sideloadly on Windows signs it with your free Apple ID and installs it. Step by step, including
+the 7-day limit: [`IOS_SIDELOAD_WINDOWS.md`](IOS_SIDELOAD_WINDOWS.md). Then use the on-iPhone checks
+at the end of this section.
+
+**With a Mac:**
 
 Needs: a Mac with **Xcode 26 or later**, Node 22+, an iPhone with Face ID (iPhone X or later, not SE)
 on iOS 15+, a USB cable, and an Apple ID (a free one works for 7-day installs on your own phone).
@@ -171,6 +180,7 @@ On the iPhone (parked):
 | Settings shows **Face sensor** | Only in the iOS app on a Face ID iPhone |
 | Camera mode drive | Works exactly as the PWA (regression check) |
 | TrueDepth drive: calibration | 10 s look ahead, then the voice asks to close the eyes, then to open the mouth wide |
+| Face monitor card (drive screen) | Blinks / min, PERCLOS and the rest show `--` at first, then fill in after ~30 s; *Face tracked* ~100 % in normal light |
 | Debug panel | `blink` near 0 with eyes open and near 1 closed; `jaw` rises when the mouth opens; `tracked` ~100 % in normal light |
 | Nod down | `pitch` goes **negative** (if positive, flip `TD_PITCH_SIGN`) |
 | Close eyes 3 s (simulated speed 30 km/h) | Microsleep alarm, same as camera mode |

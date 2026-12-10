@@ -111,6 +111,7 @@ Open the app → **Replay** → pick a sample session from `replays/` (for examp
 | [`docs/DEMO_AND_EVALUATION.md`](docs/DEMO_AND_EVALUATION.md) | Safe testing, replay mode, scenario library, evaluation tables, pitch script |
 | [`docs/ROADMAP_AND_TASKS.md`](docs/ROADMAP_AND_TASKS.md) | Day-by-day plan, workstreams, feature-cut hierarchy |
 | [`docs/IPHONE_TRUEDEPTH.md`](docs/IPHONE_TRUEDEPTH.md) | Experimental iOS app with iPhone TrueDepth (ARKit) face tracking: design, limits, Mac + iPhone test steps |
+| [`docs/IOS_SIDELOAD_WINDOWS.md`](docs/IOS_SIDELOAD_WINDOWS.md) | No Mac: GitHub Actions iOS build + installing it from Windows with Sideloadly and a free Apple ID (7-day limit) |
 
 ---
 

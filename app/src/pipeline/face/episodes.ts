@@ -9,6 +9,7 @@
 import * as T from '../../config/thresholds';
 import { uuid } from '../../lib/math';
 import type { CalibrationProfile, DetectorEvent, FaceFeatures } from '../../types';
+import { createTdEyeState, stepTdEye, tdEyeGap, type TdEyeState } from './tdEye';
 
 export interface FaceContext {
   speedKmh: number | null;
@@ -60,6 +61,8 @@ export interface FaceState {
   lastTiltT: number;
   /** First open-eye frame during a closure (the closure ends after CLOSURE_REOPEN_MS open). */
   openSince: number | null;
+  /** TrueDepth eye-signal conditioning (filter, light-following open level, hysteresis). */
+  tdEye: TdEyeState;
 }
 
 export function createFaceState(): FaceState {
@@ -86,6 +89,7 @@ export function createFaceState(): FaceState {
     lastClosedT: -Infinity,
     lastTiltT: -Infinity,
     openSince: null,
+    tdEye: createTdEyeState(),
   };
 }
 
@@ -113,10 +117,16 @@ export function isEyeClosed(
  * the EAR rule + optional eye model above. A TrueDepth frame without TrueDepth calibration is
  * never called closed: there is no valid cut-off to compare it with.
  */
-function eyesClosedFor(f: FaceFeatures, profile: FaceContext['profile'], frontal: boolean): boolean {
+function eyesClosedFor(
+  s: FaceState,
+  f: FaceFeatures,
+  profile: FaceContext['profile'],
+  frontal: boolean,
+): boolean {
   if (f.source === 'truedepth') {
     const td = profile.trueDepth;
-    return td != null && f.eyeClosure != null && f.eyeClosure >= td.eyeClosedThreshold;
+    if (td == null || f.eyeClosure == null) return false;
+    return stepTdEye(s.tdEye, f.t, f.eyeClosure, td);
   }
   return isEyeClosed(f, profile.earClosedThreshold, profile.eyeModelThreshold ?? null, frontal);
 }
@@ -200,6 +210,7 @@ export function stepFace(s: FaceState, f: FaceFeatures, ctx: FaceContext): Detec
 
   // ---- Face lost (only counts while moving) ----
   if (!f.faceFound) {
+    tdEyeGap(s.tdEye);
     if (moving) {
       if (!s.faceLost) s.faceLost = { id: newId(), start: t, peak: 0, emitted: false };
       const d = t - s.faceLost.start;
@@ -246,7 +257,7 @@ export function stepFace(s: FaceState, f: FaceFeatures, ctx: FaceContext): Detec
     Math.abs(rollRel) <= T.EYE_MODEL_MAX_ROLL_DEG &&
     Math.abs(yawRel) <= T.EYE_MODEL_MAX_YAW_DEG &&
     Math.abs(pitchRel) <= T.EYE_MODEL_MAX_PITCH_DEG;
-  const closed = eyesClosedFor(f, ctx.profile, frontal);
+  const closed = eyesClosedFor(s, f, ctx.profile, frontal);
   s.lastFaceT = t;
   if (closed) s.lastClosedT = t;
   if (Math.abs(rollRel) >= T.HEAD_DROP_ROLL_DEG || pitchRel <= -T.HEAD_DROP_PITCH_DEG) s.lastTiltT = t;
@@ -383,6 +394,9 @@ export interface FaceTemporalMetrics {
   currentYawnMs: number;
   /** Head nods in the last 5 min, per minute. */
   nodsPerMin: number;
+  /** TrueDepth only: current open level and closed cut-off after low-light conditioning. */
+  tdOpenLevel: number | null;
+  tdClosedCut: number | null;
 }
 
 export function temporalMetrics(s: FaceState, t: number): FaceTemporalMetrics {
@@ -406,5 +420,7 @@ export function temporalMetrics(s: FaceState, t: number): FaceTemporalMetrics {
     meanYawnMs: mean(s.yawnMs),
     currentYawnMs: s.yawn ? Math.max(0, t - s.yawn.start) : 0,
     nodsPerMin: nods / (T.EPISODE_COUNT_WINDOW_MS / 60_000),
+    tdOpenLevel: s.tdEye.openLevel,
+    tdClosedCut: s.tdEye.closeCut,
   };
 }

@@ -14,6 +14,8 @@ const metrics: FaceTemporalMetrics = {
   meanYawnMs: null,
   currentYawnMs: 0,
   nodsPerMin: 0,
+  tdOpenLevel: null,
+  tdClosedCut: null,
 };
 
 const view = (o: Partial<SessionView>, m: Partial<FaceTemporalMetrics> = {}) =>

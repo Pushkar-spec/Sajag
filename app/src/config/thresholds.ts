@@ -19,6 +19,9 @@
  * - 2026-12-10: iPhone TrueDepth (ARKit) face source added (TD_*). Durations, windows and head
  *   pose limits are shared with the camera path; only the eye / jaw cut-offs differ, and those
  *   are per driver from a guided calibration. NOT validated on recorded drives yet.
+ * - 2026-12-11: device test: TrueDepth eye closure unreliable in dim light. Added a 3-frame
+ *   median, an open level that follows the light (30 s rolling median, capped) and hysteresis
+ *   (TD_EYE_*, TD_BASELINE_*); ARKit events now at 60 Hz.
  */
 
 // ---------- Calibration (§1) ----------
@@ -114,8 +117,23 @@ export const TD_CALIB_STEP_MS = 5000;
 export const TD_CALIB_STEP_SETTLE_MS = 2500;
 /** A guided step needs at least this many tracked frames after settling. */
 export const TD_CALIB_MIN_STEP_FRAMES = 15;
-/** Plugin event rate requested from ARKit (it runs at up to 60 Hz). */
-export const TD_MAX_RATE_HZ = 30;
+/** Plugin event rate requested from ARKit: its full face-tracking rate (was 30 until 11 Dec). */
+export const TD_MAX_RATE_HZ = 60;
+/**
+ * Low-light conditioning of the TrueDepth eye signal (pipeline/face/tdEye.ts), added 11 Dec after
+ * the device test showed noisy eyeBlink values in dim light. Signal-processing settings, not
+ * validated detection thresholds; tune them from night-test logs.
+ */
+/** Median of this many frames removes one-frame spikes (3 frames ≈ 33 ms at 60 Hz). */
+export const TD_EYE_MEDIAN_FRAMES = 3;
+/** The open-eye level follows the light: median of the last 30 s of tracked frames... */
+export const TD_BASELINE_WINDOW_MS = 30_000;
+/** ...recomputed once a second. */
+export const TD_BASELINE_UPDATE_MS = 1000;
+/** It may rise at most halfway from the calibrated open to the calibrated closed level. */
+export const TD_BASELINE_MAX_SHIFT = 0.5;
+/** Hysteresis: once closed (P80), the eye counts as open again only below this fraction. */
+export const TD_EYE_REOPEN_FRACTION = 0.5;
 /**
  * Sign applied to ARKit's face pitch (camera space) so that looking DOWN is negative.
  * Derived from ARKit's axes (docs); verify on the first device test like PITCH_SIGN.

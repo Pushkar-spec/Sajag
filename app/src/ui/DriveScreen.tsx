@@ -419,7 +419,8 @@ function DebugPanel({ view }: { view: SessionView }) {
           <span>blink {n(f.eyeClosure, 2)}</span>
           <span>jaw {n(f.jawOpen, 2)}</span>
           <span>light {n(f.ambientIntensity, 0)} lm</span>
-          <span>closed≥{n(tp?.eyeClosedThreshold)}</span>
+          <span>closed≥{n(m?.tdClosedCut ?? tp?.eyeClosedThreshold)}</span>
+          <span>open≈{n(m?.tdOpenLevel ?? tp?.blinkOpen)}</span>
           <span>yawn≥{n(tp?.yawnJawThreshold)}</span>
           <span>tracked {n((td?.trackedRatio10s ?? 0) * 100, 0)}%</span>
         </>

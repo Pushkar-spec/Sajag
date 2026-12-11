@@ -96,6 +96,16 @@ New (`TD_*`), because the camera's EAR / MAR cut-offs are on a different scale:
 * Calibration fails (and asks to repeat) if the closed-eye level is not above the upper quartile
   of the look-ahead frames. If only the mouth step fails, the trip runs without TrueDepth yawn
   detection and says so.
+* **Low-light conditioning (added 11 Dec after the first device test).** In dim light ARKit kept
+  tracking but its eyeBlink values were noisy and drifted, so the fixed cut-off misfired. The eye
+  decision (`pipeline/face/tdEye.ts`) now uses: a 3-frame median (removes one-frame spikes); an
+  open level that follows the light (30 s rolling median of tracked frames, updated every second,
+  allowed to rise at most halfway towards the closed level so a drowsy driver's long closures can
+  never hide themselves); hysteresis (closed at P80, open again only below 50 % of the span); and
+  60 Hz ARKit events. On simulated noise (open eye 0.35 ± 0.15 with spikes) false closure starts
+  fell from ~57 / min to < 1 / min, and a real 2.5 s closure is still a microsleep. That is a
+  simulation, not device data: confirm with a night-test log. The closed level still comes from
+  calibration, so **calibrate in the same light as the drive** (every trip calibrates anew).
 * `TD_PITCH_SIGN = −1` makes looking down negative, derived from ARKit's axes. Verify it on the
   device (nod and check the debug panel's pitch goes negative).
 

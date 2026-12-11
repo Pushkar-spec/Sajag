@@ -66,13 +66,13 @@ public class SajagTrueDepthPlugin: CAPPlugin, CAPBridgedPlugin, ARSessionDelegat
         ])
     }
 
-    /// Options: { maxRateHz?: number } (1–60, default 30). Resolves once the session is running.
+    /// Options: { maxRateHz?: number } (1–60, default 60). Resolves once the session is running.
     @objc func startTracking(_ call: CAPPluginCall) {
         guard ARFaceTrackingConfiguration.isSupported else {
             call.reject("TrueDepth face tracking is not supported on this device", "UNSUPPORTED")
             return
         }
-        let rate = min(60.0, max(1.0, call.getDouble("maxRateHz") ?? 30.0))
+        let rate = min(60.0, max(1.0, call.getDouble("maxRateHz") ?? 60.0))
         AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
             guard let self = self else { return }
             guard granted else {

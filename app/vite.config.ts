@@ -12,16 +12,9 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['icon.svg'],
-      manifest: {
-        name: 'Sajag: AI co-driver',
-        short_name: 'Sajag',
-        description: 'Driver fatigue and risky-driving monitor that runs on your phone.',
-        theme_color: '#0f172a',
-        background_color: '#0f172a',
-        display: 'standalone',
-        orientation: 'portrait',
-        icons: [{ src: 'icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }],
-      },
+      // No web app manifest (Patil, 12 Dec 2026): the browser must not suggest "Install Sajag".
+      // The service worker stays, so the app and its models still work offline after one visit.
+      manifest: false,
       workbox: {
         // Precache the face and eye models and the WASM runtime too, so the app works offline
         // after one visit.

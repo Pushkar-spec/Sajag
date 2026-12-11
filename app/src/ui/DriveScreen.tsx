@@ -390,12 +390,11 @@ export function DriveScreen({
         </div>
       )}
 
-      {/* I'M OK: ≥ 25% of screen height, always reachable */}
+      {/* I'M OK: smaller (Patil, 12 Dec 2026), same wide shape on every screen, always reachable */}
       <button
-        className={`mx-3 rounded-3xl text-5xl font-black tracking-wide shadow-xl sm:mx-auto sm:w-full sm:max-w-5xl ${
+        className={`mx-auto aspect-[3/1] w-[min(70vw,22rem)] rounded-2xl text-3xl font-black tracking-wide shadow-xl sm:text-4xl ${
           warned ? 'bg-white text-red-800' : 'bg-[#e4f6ff] text-[#0b2a4a]'
         }`}
-        style={{ minHeight: '26vh' }}
         onClick={() => session.current?.imOk()}
       >
         I&apos;M OK

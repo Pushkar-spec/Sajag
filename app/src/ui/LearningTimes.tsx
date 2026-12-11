@@ -49,7 +49,7 @@ export function LearningTimes({
             <span className="block text-xs text-slate-400">{r.help}</span>
           </span>
           <select
-            className="rounded bg-slate-700 p-2"
+            className="rounded bg-white/10 p-2"
             value={cur[r.key]}
             onChange={(e) =>
               onChange({ ...settings, learning: { ...settings.learning, [r.key]: Number(e.target.value) } })

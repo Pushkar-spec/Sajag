@@ -75,7 +75,7 @@ export function DriverMetrics({ profile }: { profile: PersonalBaselineProfile })
   const rows = metricRows(profile);
   const learned = profile.eligibleTripCount;
   return (
-    <div className="mt-1 rounded bg-slate-900/60 p-2">
+    <div className="mt-1 rounded-xl bg-black/25 p-2">
       <div className="mb-1 text-slate-400">
         Learned from {learned} trip(s)
         {profile.excludedTripCount ? `, ${profile.excludedTripCount} not used` : ''}

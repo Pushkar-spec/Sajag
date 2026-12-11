@@ -62,27 +62,46 @@ export function Home(props: {
   return (
     <div className="mx-auto flex min-h-full max-w-md flex-col gap-4 p-6">
       <header className="flex items-center justify-between">
-        <h1 className="text-3xl font-bold text-emerald-400">Sajag</h1>
-        <span className="text-sm text-slate-400">{settings.driverName || 'Driver'}</span>
+        <h1 className="text-2xl font-bold tracking-tight text-white">
+          Sajag<span className="text-cyan-300">.</span>
+        </h1>
+        <span className="btn-ghost rounded-full px-3 py-1 text-sm text-slate-200">
+          {settings.driverName || 'Driver'}
+        </span>
       </header>
 
-      <div className="rounded-xl bg-slate-800 p-4 text-sm text-slate-300">
-        Mount the phone upright on the dashboard, screen facing you, with your face in view. Sajag calibrates
-        for 10 seconds while the car is still, then starts watching.
-      </div>
+      <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0b1640] via-[#123a9c] to-[#3b82f6] p-6 shadow-[0_20px_50px_-20px_rgba(59,130,246,0.6)]">
+        <div className="pointer-events-none absolute -right-16 -top-16 h-48 w-48 rounded-full bg-cyan-300/20 blur-3xl" />
+        <h2 className="text-3xl font-bold leading-tight text-white">
+          Stay awake.
+          <br />
+          <span className="text-cyan-200">Arrive safe.</span>
+        </h2>
+        <p className="mt-3 text-sm text-blue-100/80">
+          Mount the phone upright on the dashboard, screen facing you, with your face in view. Sajag
+          calibrates for 10 seconds while the car is still, then starts watching.
+        </p>
+        <button
+          className="mt-5 w-full rounded-full bg-white py-4 text-xl font-bold text-[#0b1640] shadow-lg active:scale-[0.98]"
+          onClick={start}
+        >
+          Start drive
+        </button>
+      </section>
 
-      <button className="rounded-2xl bg-emerald-500 p-6 text-2xl font-bold text-slate-900" onClick={start}>
-        Start drive
-      </button>
-      <button className="rounded-xl bg-slate-700 p-4 text-lg" onClick={props.onProfiles}>
-        Driver profiles
-      </button>
-      <button className="rounded-xl bg-slate-700 p-4 text-lg" onClick={props.onReplay}>
-        Replay a recorded session
-      </button>
+      <div className="grid grid-cols-2 gap-3">
+        <button className="btn-ghost rounded-2xl p-4 text-left" onClick={props.onProfiles}>
+          <div className="font-semibold">Driver profiles</div>
+          <div className="text-xs text-slate-400">Metrics and trends</div>
+        </button>
+        <button className="btn-ghost rounded-2xl p-4 text-left" onClick={props.onReplay}>
+          <div className="font-semibold">Replay</div>
+          <div className="text-xs text-slate-400">A recorded session</div>
+        </button>
+      </div>
       {msg && <p className="rounded-lg bg-amber-900/50 p-3 text-sm text-amber-200">{msg}</p>}
 
-      <details className="rounded-xl bg-slate-800 p-4 text-sm">
+      <details className="glass rounded-2xl p-4 text-sm">
         <summary className="cursor-pointer font-semibold">Settings</summary>
         <div className="mt-3 flex flex-col gap-3">
           <label className="flex items-center justify-between gap-3">
@@ -93,7 +112,7 @@ export function Home(props: {
               </span>
             </span>
             <select
-              className="rounded bg-slate-700 p-2"
+              className="rounded bg-white/10 p-2"
               value={settings.simulatedSpeedKmh ?? ''}
               onChange={(e) =>
                 props.onSettings({
@@ -158,7 +177,7 @@ export function Home(props: {
             <div className="mb-2 font-semibold">Sajag cloud (family / fleet)</div>
             <CloudSettings settings={settings} onChange={props.onSettings} />
           </div>
-          <button className="rounded bg-slate-700 p-2" onClick={props.onEditConsent}>
+          <button className="btn-ghost rounded-xl p-2" onClick={props.onEditConsent}>
             Language, contact and consent
           </button>
         </div>
@@ -171,7 +190,7 @@ export function Home(props: {
           {trips.slice(0, 10).map((t) => (
             <li key={t.tripId}>
               <button
-                className="flex w-full justify-between rounded-lg bg-slate-800 p-3 text-left"
+                className="flex w-full justify-between glass rounded-xl p-3 text-left"
                 onClick={() => props.onOpenTrip(t)}
               >
                 <span>

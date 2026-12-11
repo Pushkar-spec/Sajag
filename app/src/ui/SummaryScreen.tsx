@@ -24,7 +24,7 @@ export function SummaryScreen({
   return (
     <div className="mx-auto flex min-h-full max-w-md flex-col gap-4 p-6">
       <h1 className="text-2xl font-bold">Trip summary</h1>
-      <div className="rounded-2xl bg-slate-800 p-6 text-center">
+      <div className="glass rounded-2xl p-6 text-center">
         <div className={`text-6xl font-black ${color}`}>{s.safetyScore}</div>
         <div className="text-slate-400">Safety score</div>
       </div>
@@ -34,7 +34,7 @@ export function SummaryScreen({
         <Stat label="Average risk" value={`${s.avgRisk}`} />
         <Stat label="Peak risk" value={`${s.maxRisk}`} />
       </div>
-      <section className="rounded-xl bg-slate-800 p-4">
+      <section className="glass rounded-2xl p-4">
         <h2 className="mb-2 font-semibold">Top reasons</h2>
         {top.length === 0 ? (
           <p className="text-sm text-slate-400">No risky events. Well driven.</p>
@@ -59,7 +59,7 @@ export function SummaryScreen({
           Download replay report (for evaluate_replay.py)
         </button>
       )}
-      <button className="rounded-xl bg-emerald-500 p-4 text-lg font-semibold text-slate-900" onClick={onDone}>
+      <button className="rounded-full bg-white p-4 text-lg font-bold text-[#0b1640]" onClick={onDone}>
         Done
       </button>
     </div>
@@ -68,7 +68,7 @@ export function SummaryScreen({
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-lg bg-slate-800 p-3">
+    <div className="glass rounded-xl p-3">
       <div className="text-lg font-semibold">{value}</div>
       <div className="text-xs text-slate-400">{label}</div>
     </div>

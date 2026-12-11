@@ -14,13 +14,15 @@ export function Onboarding({ initial, onDone }: { initial: Settings | null; onDo
   return (
     <div className="mx-auto flex min-h-full max-w-md flex-col gap-5 p-6">
       <div>
-        <h1 className="text-3xl font-bold text-emerald-400">Sajag</h1>
+        <h1 className="text-3xl font-bold tracking-tight text-white">
+          Sajag<span className="text-cyan-300">.</span>
+        </h1>
         <p className="text-slate-300">
           Your AI co-driver. It watches for tiredness and risky driving and warns you in time.
         </p>
       </div>
 
-      <section className="rounded-xl bg-slate-800 p-4 text-sm leading-relaxed">
+      <section className="glass rounded-2xl p-4 text-sm leading-relaxed">
         <h2 className="mb-2 font-semibold text-slate-100">What Sajag does with your data</h2>
         <ul className="list-disc space-y-1 pl-5 text-slate-300">
           <li>
@@ -42,7 +44,7 @@ export function Onboarding({ initial, onDone }: { initial: Settings | null; onDo
       <label className="flex flex-col gap-1 text-sm">
         Language for voice alerts
         <select
-          className="rounded-lg bg-slate-800 p-3"
+          className="glass rounded-xl p-3"
           value={language}
           onChange={(e) => setLanguage(e.target.value as Language)}
         >
@@ -57,7 +59,7 @@ export function Onboarding({ initial, onDone }: { initial: Settings | null; onDo
       <label className="flex flex-col gap-1 text-sm">
         Your name (optional)
         <input
-          className="rounded-lg bg-slate-800 p-3"
+          className="glass rounded-xl p-3"
           value={driverName}
           maxLength={60}
           onChange={(e) => setDriverName(e.target.value)}
@@ -66,7 +68,7 @@ export function Onboarding({ initial, onDone }: { initial: Settings | null; onDo
       <label className="flex flex-col gap-1 text-sm">
         Emergency contact phone (optional, used for the SOS text message)
         <input
-          className="rounded-lg bg-slate-800 p-3"
+          className="glass rounded-xl p-3"
           type="tel"
           value={contact}
           onChange={(e) => setContact(e.target.value)}
@@ -75,7 +77,7 @@ export function Onboarding({ initial, onDone }: { initial: Settings | null; onDo
       <label className="flex flex-col gap-1 text-sm">
         Ambulance / emergency service number (optional)
         <input
-          className="rounded-lg bg-slate-800 p-3"
+          className="glass rounded-xl p-3"
           type="tel"
           value={service}
           onChange={(e) => setService(e.target.value)}
@@ -98,7 +100,7 @@ export function Onboarding({ initial, onDone }: { initial: Settings | null; onDo
 
       <button
         disabled={!agree}
-        className="rounded-xl bg-emerald-500 p-4 text-lg font-semibold text-slate-900 disabled:opacity-40"
+        className="rounded-full bg-white p-4 text-lg font-bold text-[#0b1640] disabled:opacity-40"
         onClick={() =>
           onDone({
             consentAt: initial?.consentAt ?? new Date().toISOString(),

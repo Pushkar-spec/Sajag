@@ -115,7 +115,7 @@ function MetricCard({ p, c }: { p: PersonalBaselineProfile; c: Card }) {
         ? 'Trend: steady.'
         : '';
   return (
-    <div className="rounded-xl bg-slate-800 p-3">
+    <div className="glass rounded-2xl p-3">
       <div className="flex items-baseline justify-between">
         <div className="font-semibold">{c.title}</div>
         <div className="text-xs text-slate-400">
@@ -151,7 +151,7 @@ function MetricCard({ p, c }: { p: PersonalBaselineProfile; c: Card }) {
 function Thresholds({ p }: { p: PersonalBaselineProfile }) {
   const c = p.savedCalibration;
   return (
-    <div className="rounded-xl bg-slate-800 p-3 text-sm">
+    <div className="glass rounded-2xl p-3 text-sm">
       <div className="mb-1 font-semibold">Thresholds in use</div>
       {c ? (
         <dl className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1">
@@ -205,14 +205,14 @@ export function ProfilePage({ activeId, onBack }: { activeId: string | null; onB
     <div className="mx-auto flex min-h-full max-w-md flex-col gap-3 p-4">
       <header className="flex items-center justify-between">
         <h1 className="text-2xl font-bold">Driver profiles</h1>
-        <button className="rounded bg-slate-700 px-3 py-1 text-sm" onClick={onBack}>
+        <button className="rounded bg-white/10 px-3 py-1 text-sm" onClick={onBack}>
           Back
         </button>
       </header>
       {profiles == null ? (
         <p className="text-slate-400">Loading…</p>
       ) : profiles.length === 0 ? (
-        <p className="rounded-xl bg-slate-800 p-3 text-sm text-slate-300">
+        <p className="glass rounded-2xl p-3 text-sm text-slate-300">
           No drivers yet. The first trip creates a profile; every trip after that updates it.
         </p>
       ) : (
@@ -221,7 +221,7 @@ export function ProfilePage({ activeId, onBack }: { activeId: string | null; onB
             {profiles.map((x) => (
               <button
                 key={x.profileId}
-                className={`rounded-full px-3 py-1 text-sm ${x.profileId === sel ? 'bg-emerald-500 font-semibold text-slate-900' : 'bg-slate-700'}`}
+                className={`rounded-full px-3 py-1 text-sm ${x.profileId === sel ? 'bg-cyan-400 font-semibold text-slate-900' : 'bg-white/10'}`}
                 onClick={() => setSel(x.profileId)}
               >
                 {x.driverLocalId}
@@ -230,7 +230,7 @@ export function ProfilePage({ activeId, onBack }: { activeId: string | null; onB
           </div>
           {p && (
             <>
-              <div className="rounded-xl bg-slate-800 p-3 text-sm">
+              <div className="glass rounded-2xl p-3 text-sm">
                 <div className="text-lg font-semibold">{p.driverLocalId}</div>
                 <div className="text-slate-300">
                   {STATUS[computeStatus(p, new Date())]} · {p.eligibleTripCount} trip(s) learned
@@ -244,7 +244,7 @@ export function ProfilePage({ activeId, onBack }: { activeId: string | null; onB
               </div>
               <Thresholds p={p} />
               {known.length === 0 ? (
-                <p className="rounded-xl bg-slate-800 p-3 text-sm text-slate-300">
+                <p className="glass rounded-2xl p-3 text-sm text-slate-300">
                   No trips learned yet. After a trip of a few minutes the averages and trends appear here, and
                   every later trip adds a point.
                 </p>

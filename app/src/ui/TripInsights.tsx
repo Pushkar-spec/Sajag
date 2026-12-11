@@ -19,7 +19,7 @@ export function TripInsights({ intel }: { intel: TripIntelligence }) {
   const devs = (b?.deviations ?? []).filter((d) => d.insightEligible);
   const fmt = (m: MetricId, v: number) => (METRICS[m].unit === 'ms' ? `${Math.round(v)} ms` : v.toFixed(2));
   return (
-    <section className="rounded-xl bg-slate-800 p-4 text-sm">
+    <section className="glass rounded-2xl p-4 text-sm">
       <h2 className="mb-2 font-semibold">Sajag insights (beta)</h2>
 
       {b && (

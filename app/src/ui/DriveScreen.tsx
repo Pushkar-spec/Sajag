@@ -23,8 +23,8 @@ import { sendSos, syncNow } from '../sync/cloud';
 
 /** Screen per warning mode (alerts/warningModes.ts): what the driver sees. */
 const MODE_UI: Record<WarningMode, { label: string; bg: string; ring: string }> = {
-  none: { label: 'Monitoring', bg: 'bg-slate-900', ring: '#22c55e' },
-  low: { label: 'Heads up', bg: 'bg-slate-900', ring: '#facc15' },
+  none: { label: 'Monitoring', bg: 'bg-transparent', ring: '#22d3ee' },
+  low: { label: 'Heads up', bg: 'bg-transparent', ring: '#facc15' },
   mid: { label: 'STAY ALERT', bg: 'bg-amber-900', ring: '#f59e0b' },
   fatigue: { label: 'TAKE A BREAK', bg: 'bg-orange-950', ring: '#f97316' },
   high: { label: 'WAKE UP', bg: 'bg-red-700', ring: '#ef4444' },
@@ -148,7 +148,7 @@ export function DriveScreen({
       <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
         <p className="text-lg text-red-300">Could not start: {view.error}</p>
         <p className="text-sm text-slate-400">Allow camera and location access, and open Sajag over HTTPS.</p>
-        <button className="rounded-xl bg-slate-700 px-6 py-3" onClick={() => onEnd(null)}>
+        <button className="rounded-xl bg-white/10 px-6 py-3" onClick={() => onEnd(null)}>
           Back
         </button>
       </div>
@@ -159,6 +159,8 @@ export function DriveScreen({
   const warning = snap?.warning ?? null;
   const mode: WarningMode = warning?.mode ?? 'none';
   const ui = MODE_UI[mode];
+  // Calm modes sit on navy glass; warning modes keep their full red/amber screen (the glass would dim it).
+  const card = ui.bg === 'bg-transparent' ? 'glass' : 'border border-white/20 bg-black/20';
   const alarm = mode === 'high' || mode === 'sos';
   const countdown =
     snap?.countdownEndsAt != null ? Math.max(0, Math.ceil((snap.countdownEndsAt - snap.t) / 1000)) : null;
@@ -211,7 +213,10 @@ export function DriveScreen({
 
       {view.phase === 'calibrating' ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center">
-          <div ref={previewRef} className="h-48 w-36 overflow-hidden rounded-xl bg-black" />
+          <div
+            ref={previewRef}
+            className="glow-cyan h-48 w-36 overflow-hidden rounded-2xl border border-cyan-300/30 bg-black"
+          />
           <h2 className="text-2xl font-bold">
             {view.calibStage === 'recognising' ? 'Recognising driver…' : 'Calibrating…'}
           </h2>
@@ -220,9 +225,9 @@ export function DriveScreen({
               ? 'Look at the road ahead. Known drivers start in about 2 seconds.'
               : 'New face: car still, look at the road ahead for 10 seconds.'}
           </p>
-          <div className="h-3 w-64 overflow-hidden rounded-full bg-slate-700">
+          <div className="h-2 w-64 overflow-hidden rounded-full bg-white/10">
             <div
-              className="h-full bg-emerald-400 transition-all"
+              className="h-full bg-cyan-400 transition-all"
               style={{ width: `${view.calibProgress * 100}%` }}
             />
           </div>
@@ -233,11 +238,16 @@ export function DriveScreen({
         </div>
       ) : (
         <div className="mx-auto flex min-h-0 w-full max-w-xl flex-1 flex-col items-center gap-3 overflow-y-auto px-4 pb-2">
-          <div className="relative">
-            <Gauge value={snap?.risk ?? 0} color={ui.ring} label={ui.label} />
+          <div className={`${card} relative w-full rounded-3xl px-3 pb-3 pt-4`}>
+            <Gauge
+              value={snap?.risk ?? 0}
+              color={ui.ring}
+              label={ui.label}
+              textColor={ui.bg === 'bg-transparent' ? ui.ring : '#ffffff'}
+            />
             <div
               ref={previewRef}
-              className="absolute -right-16 top-0 h-24 w-16 overflow-hidden rounded-lg bg-black opacity-80"
+              className="absolute right-3 top-3 h-20 w-14 overflow-hidden rounded-xl border border-white/10 bg-black opacity-80"
             />
           </div>
           {mode !== 'none' && warning?.reason && (
@@ -301,27 +311,19 @@ export function DriveScreen({
               )}
             </div>
           )}
-          <div className="grid w-full grid-cols-2 gap-2 text-sm">
-            <Bar label="Fatigue" value={snap?.fatigue ?? 0} />
-            <Bar label="Driving" value={snap?.driving ?? 0} />
-          </div>
-          <div className="flex w-full items-center justify-between rounded-xl bg-black/30 p-3">
-            <div>
-              <div className="text-3xl font-bold">
-                {snap?.speedKmh != null ? Math.round(snap.speedKmh) : '--'}
-              </div>
-              <div className="text-xs text-slate-400">km/h</div>
-            </div>
-            <div className="text-right">
-              <div className="text-xl font-semibold">{snap?.limitKmh ?? '--'}</div>
-              <div className="text-xs text-slate-400">
-                limit{snap?.limitAdvisory ? ' (advisory)' : ' (OSM)'}
-              </div>
-            </div>
+          <div
+            className={`${card} grid w-full grid-cols-3 divide-x divide-white/10 rounded-2xl py-3 text-center`}
+          >
+            <Stat label="Fatigue" value={Math.round(snap?.fatigue ?? 0)} level={snap?.fatigue ?? 0} />
+            <Stat label="Driving" value={Math.round(snap?.driving ?? 0)} level={snap?.driving ?? 0} />
+            <Stat
+              label={`km/h · limit ${snap?.limitKmh ?? '--'}${snap?.limitAdvisory ? '*' : ''}`}
+              value={snap?.speedKmh != null ? Math.round(snap.speedKmh) : '--'}
+            />
           </div>
           <div className="flex min-h-8 w-full flex-wrap gap-2">
             {(snap?.reasons ?? []).map((r) => (
-              <span key={r} className="rounded-full bg-black/40 px-3 py-1 text-sm">
+              <span key={r} className="btn-ghost rounded-full px-3 py-1 text-sm">
                 {EVENT_LABELS[r] ?? r}
               </span>
             ))}
@@ -343,7 +345,9 @@ export function DriveScreen({
       {/* I'M OK: ≥ 25% of screen height, always reachable */}
       <button
         className={`mx-3 rounded-3xl text-4xl font-black tracking-wide sm:mx-auto sm:w-full sm:max-w-xl ${
-          alarm ? 'bg-white text-red-700' : 'bg-emerald-500 text-slate-900'
+          alarm
+            ? 'bg-white text-red-700'
+            : 'glow-cyan bg-gradient-to-b from-cyan-300 to-cyan-500 text-slate-900'
         }`}
         style={{ minHeight: '26vh' }}
         onClick={() => session.current?.imOk()}
@@ -352,11 +356,11 @@ export function DriveScreen({
       </button>
 
       <div className="mx-auto flex w-full max-w-xl items-center justify-between gap-2 p-3 text-sm">
-        <button className="rounded-lg bg-slate-700 px-4 py-2" onClick={end}>
+        <button className="btn-ghost rounded-xl px-4 py-2" onClick={end}>
           End trip
         </button>
         {source.kind === 'live' && view.phase === 'driving' && (
-          <button className="rounded-lg bg-slate-700 px-4 py-2" onClick={toggleRecording}>
+          <button className="btn-ghost rounded-xl px-4 py-2" onClick={toggleRecording}>
             {view.recording ? 'Stop recording' : 'Record session'}
           </button>
         )}
@@ -365,7 +369,7 @@ export function DriveScreen({
             {[1, 2, 4].map((r) => (
               <button
                 key={r}
-                className={`rounded px-3 py-2 ${rate === r ? 'bg-indigo-500' : 'bg-slate-700'}`}
+                className={`rounded px-3 py-2 ${rate === r ? 'bg-indigo-500' : 'bg-white/10'}`}
                 onClick={() => {
                   setRate(r);
                   (source as ReplaySource).setRate(r);
@@ -381,17 +385,20 @@ export function DriveScreen({
   );
 }
 
-function Bar({ label, value }: { label: string; value: number }) {
-  const color = value >= 60 ? 'bg-red-500' : value >= 40 ? 'bg-amber-400' : 'bg-emerald-400';
+/** One stat of the glass row under the gauge: big number, small label; red/amber when high. */
+function Stat({ label, value, level }: { label: string; value: number | string; level?: number }) {
+  const color =
+    level == null
+      ? 'text-slate-100'
+      : level >= 60
+        ? 'text-red-400'
+        : level >= 40
+          ? 'text-amber-300'
+          : 'text-cyan-300';
   return (
-    <div className="rounded-lg bg-black/30 p-2">
-      <div className="flex justify-between">
-        <span>{label}</span>
-        <span>{Math.round(value)}</span>
-      </div>
-      <div className="mt-1 h-2 overflow-hidden rounded-full bg-slate-700">
-        <div className={`h-full ${color}`} style={{ width: `${Math.min(100, value)}%` }} />
-      </div>
+    <div className="px-1">
+      <div className={`text-2xl font-bold tabular-nums ${color}`}>{value}</div>
+      <div className="text-[11px] text-slate-400">{label}</div>
     </div>
   );
 }
@@ -508,7 +515,7 @@ function DriverChip({
 }) {
   const [open, setOpen] = useState(false);
   if (!driver) {
-    return calibrating ? <span className="rounded bg-slate-700 px-2 py-1">Recognising driver…</span> : null;
+    return calibrating ? <span className="rounded bg-white/10 px-2 py-1">Recognising driver…</span> : null;
   }
   const pick = (c: string | 'new' | null) => {
     onChoose(c);
@@ -525,21 +532,21 @@ function DriverChip({
         <span className="ml-1 font-normal text-emerald-200">· {DRIVER_HOW[driver.how]}</span>
       </button>
       {open && (
-        <div className="absolute right-0 z-50 mt-1 flex w-56 flex-col gap-1 rounded-lg bg-slate-800 p-2 shadow-xl">
+        <div className="absolute right-0 z-50 mt-1 flex w-56 flex-col gap-1 rounded-xl border border-white/10 bg-[#0d1530] p-2 shadow-xl">
           <span className="text-slate-400">Not {driver.name ?? 'this driver'}? Choose:</span>
           {driver.others.map((o) => (
             <button
               key={o.profileId}
-              className="rounded bg-slate-700 px-2 py-1 text-left"
+              className="rounded bg-white/10 px-2 py-1 text-left"
               onClick={() => pick(o.profileId)}
             >
               {o.name}
             </button>
           ))}
-          <button className="rounded bg-slate-700 px-2 py-1 text-left" onClick={() => pick('new')}>
+          <button className="rounded bg-white/10 px-2 py-1 text-left" onClick={() => pick('new')}>
             + New driver
           </button>
-          <button className="rounded bg-slate-700 px-2 py-1 text-left" onClick={() => pick(null)}>
+          <button className="rounded bg-white/10 px-2 py-1 text-left" onClick={() => pick(null)}>
             Don&apos;t learn this trip
           </button>
         </div>
@@ -552,7 +559,7 @@ function DriverChip({
 function DemoSpeed({ value, onChange }: { value: number | null; onChange: (kmh: number | null) => void }) {
   return (
     <label
-      className={`flex items-center gap-1 rounded px-2 py-1 ${value != null ? 'bg-fuchsia-700' : 'bg-slate-700'}`}
+      className={`flex items-center gap-1 rounded px-2 py-1 ${value != null ? 'bg-fuchsia-700' : 'bg-white/10'}`}
       title="Demo only: replaces GPS speed. Use GPS for real drives."
     >
       <span>{value != null ? 'SIMULATED' : 'Speed'}</span>
@@ -588,7 +595,7 @@ function ModeTag({ view }: { view: SessionView }) {
       ? 'Loading the AI eye check'
       : 'Face rules + personal learning (AI eye check not used this trip)';
   return (
-    <span className={`rounded px-2 py-1 ${aiOn ? 'bg-emerald-700' : 'bg-slate-700'}`} title={title}>
+    <span className={`rounded px-2 py-1 ${aiOn ? 'bg-emerald-700' : 'bg-white/10'}`} title={title}>
       {label}
     </span>
   );

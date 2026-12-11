@@ -95,24 +95,24 @@ export function DriverProfiles({
                     <button className="rounded bg-red-700 px-2 py-1" onClick={() => void remove(p.profileId)}>
                       Delete
                     </button>
-                    <button className="rounded bg-slate-700 px-2 py-1" onClick={() => setConfirmDelete(null)}>
+                    <button className="rounded bg-white/10 px-2 py-1" onClick={() => setConfirmDelete(null)}>
                       Keep
                     </button>
                   </span>
                 ) : (
                   <span className="flex gap-1">
                     <button
-                      className={`rounded px-2 py-1 ${open === p.profileId ? 'bg-sky-700' : 'bg-slate-700'}`}
+                      className={`rounded px-2 py-1 ${open === p.profileId ? 'bg-sky-700' : 'bg-white/10'}`}
                       aria-expanded={open === p.profileId}
                       onClick={() => setOpen(open === p.profileId ? null : p.profileId)}
                     >
                       Metrics
                     </button>
-                    <button className="rounded bg-slate-700 px-2 py-1" onClick={() => void rename(p)}>
+                    <button className="rounded bg-white/10 px-2 py-1" onClick={() => void rename(p)}>
                       Rename
                     </button>
                     <button
-                      className="rounded bg-slate-700 px-2 py-1"
+                      className="rounded bg-white/10 px-2 py-1"
                       onClick={() => setConfirmDelete(p.profileId)}
                     >
                       Delete
@@ -125,7 +125,7 @@ export function DriverProfiles({
           );
         })}
       </ul>
-      <button className="self-start rounded bg-slate-700 px-3 py-1" onClick={() => void addProfile()}>
+      <button className="self-start rounded bg-white/10 px-3 py-1" onClick={() => void addProfile()}>
         + Add driver
       </button>
     </div>

@@ -43,6 +43,13 @@ export function validateProfile(x: unknown): PersonalBaselineProfile | null {
     const f = p.faceSignature as Record<string, unknown>;
     if (f.version !== 1 || !isNum(f.n) || !Array.isArray(f.v) || !f.v.every(isNum)) return null;
   }
+  if (p.calibrationHistory != null) {
+    // A broken history only loses the history, never the driver.
+    const h = p.calibrationHistory as Record<string, unknown>;
+    const ok = (v: unknown) => Array.isArray(v) && v.every(isNum);
+    if (h.version !== 1 || !ok(h.earOpen) || !ok(h.marClosed))
+      return { ...(x as PersonalBaselineProfile), calibrationHistory: undefined };
+  }
   return x as PersonalBaselineProfile;
 }
 

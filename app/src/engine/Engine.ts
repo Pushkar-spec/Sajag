@@ -282,6 +282,19 @@ export class Engine {
   }
 
   /** Driver pressed I'M OK. */
+  /**
+   * New eye and yawn cut-offs mid-trip (the driver was corrected, so their usual values apply).
+   * Only the face measurement fields are taken; the phone mount and axis stay as calibrated.
+   */
+  setCalibration(p: CalibrationProfile) {
+    this.deps.profile = {
+      ...this.deps.profile,
+      earOpen: p.earOpen,
+      earClosedThreshold: p.earClosedThreshold,
+      marClosed: p.marClosed,
+    };
+  }
+
   /** Driver corrected during the trip (see IntelligenceHub.setBaseline). */
   setBaseline(baseline: PersonalBaselineProfile | null) {
     this.intel?.setBaseline(baseline);

@@ -209,6 +209,11 @@ export interface PersonalBaselineProfile {
    * image), used to recognise this driver on later trips. `n` = trips averaged (capped).
    */
   faceSignature?: { version: 1; v: number[]; n: number };
+  /**
+   * Open-eye EAR and resting mouth ratio from this driver's last trip calibrations (newest last,
+   * capped). From the 5th trip they keep a new calibration near the usual (faceCutoffs.ts).
+   */
+  calibrationHistory?: { version: 1; earOpen: number[]; marClosed: number[] };
 }
 
 export interface PersonalDeviation {

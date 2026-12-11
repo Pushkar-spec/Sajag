@@ -35,6 +35,7 @@ import {
   signatureFrom,
   updateSignature,
 } from '../personalization/faceSignature';
+import { faceCutoffs, rememberCalibration } from '../personalization/faceCutoffs';
 import { uuid } from '../lib/math';
 import { listBaselines, loadBaseline, saveBaseline } from '../personalization/baselineRepository';
 import type { TripIntelligence } from '../intelligence/tripIntelligence';
@@ -61,6 +62,8 @@ export interface SessionView {
   intelligence: TripIntelligence | null;
   /** Who the trip belongs to (personal baseline), decided at the end of calibration. */
   driver: DriverView | null;
+  /** Eye and yawn cut-offs in use this trip (debug panel); null before calibration ends. */
+  cutoffs: CutoffView | null;
   /** Eye-state model: 'off' when disabled in Settings; threshold is set by calibration. */
   eyeModel: {
     status: EyeModelStatus | 'off';
@@ -82,6 +85,24 @@ export interface DriverView {
   /** Other drivers on this phone, for "Not me". */
   others: { profileId: string; name: string }[];
 }
+
+export interface CutoffView {
+  /** 'usual': the driver's stored calibrations keep today's measurement near their usual. */
+  source: 'today' | 'usual';
+  /** Today's measurement was unusual and was pulled back toward the usual. */
+  adjusted: boolean;
+  /** The driver's calibrations stored before this trip. */
+  trips: number;
+  todayEarOpen: number;
+  usualEarOpen: number | null;
+  /** EAR below this = eye closed. */
+  earClosed: number;
+  /** Mouth ratio above this = yawn. */
+  yawnMar: number;
+}
+
+const UNUSUAL_CALIBRATION =
+  'Your eyes or mouth measured differently from usual during setup, so Sajag is using your usual values.';
 
 export interface DriveSessionOptions {
   source: SignalSource;
@@ -138,12 +159,15 @@ export class DriveSession {
     motionSeen: false,
     intelligence: null,
     driver: null,
+    cutoffs: null,
     eyeModel: { status: 'off', threshold: null, latencyMs: 0, backend: null },
   };
   private baseline: PersonalBaselineProfile | null = null;
   /** All driver profiles on this phone (loaded at start) and this trip's face signature. */
   private profiles: PersonalBaselineProfile[] = [];
   private tripSignature: number[] | null = null;
+  /** This trip's own calibration, before it is kept near the driver's usual values. */
+  private tripCal: CalibrationProfile | null = null;
   private lastLumaT = -Infinity;
   private lumaCanvas: HTMLCanvasElement | null = null;
 
@@ -288,12 +312,14 @@ export class DriveSession {
     if (!this.replay) void saveCalibration(r.profile);
     if (this.flags.personalizedBaseline && !this.replay) this.identifyDriver(frames, r.profile);
     this.tracker.collectShape = false;
-    this.startEngine(r.profile);
+    this.tripCal = r.profile;
+    const cut = this.cutoffsFor(r.profile);
+    this.startEngine(cut.profile);
     this.update({
       phase: 'driving',
       calibProgress: 1,
       calibHint: null,
-      calibWarnings: r.warnings,
+      calibWarnings: cut.adjusted ? [...r.warnings, UNUSUAL_CALIBRATION] : r.warnings,
       eyeModel: { ...this.eyeModelView(), threshold: r.profile.eyeModelThreshold ?? null },
     });
   }
@@ -370,7 +396,30 @@ export class DriveSession {
     }
     this.baseline = p;
     this.engine?.setBaseline(p);
+    // The eye and yawn cut-offs follow the driver: re-derive them from this trip's calibration.
+    if (this.tripCal && this.engine) this.engine.setCalibration(this.cutoffsFor(this.tripCal).profile);
     this.update({ driver: this.driverView(p ? 'chosen' : 'none', null) });
+  }
+
+  /**
+   * This trip's calibration, kept near the current driver's usual eye and mouth values once
+   * enough of their trips are stored (personalization/faceCutoffs.ts). A replay always uses its
+   * own calibration, so its result never depends on what this phone has learned.
+   */
+  private cutoffsFor(cal: CalibrationProfile) {
+    const cut = faceCutoffs(cal, this.replay ? null : this.baseline?.calibrationHistory);
+    this.update({
+      cutoffs: {
+        source: cut.source,
+        adjusted: cut.adjusted,
+        trips: cut.trips,
+        todayEarOpen: cal.earOpen,
+        usualEarOpen: cut.usualEarOpen,
+        earClosed: cut.profile.earClosedThreshold,
+        yawnMar: cut.profile.marClosed + T.YAWN_MAR_DELTA,
+      },
+    });
+    return cut;
   }
 
   /** Mean brightness of a 16×12 thumbnail of the frame (0–255), or null if unavailable. */
@@ -455,6 +504,9 @@ export class DriveSession {
       // Remember this trip's face proportions so the driver is recognised next time.
       if (this.tripSignature)
         next = { ...next, faceSignature: updateSignature(next.faceSignature, this.tripSignature) };
+      // ...and its eye and mouth measurement, which keeps later calibrations near the usual.
+      if (this.tripCal)
+        next = { ...next, calibrationHistory: rememberCalibration(next.calibrationHistory, this.tripCal) };
       await saveBaseline(next);
       this.baseline = next;
     }

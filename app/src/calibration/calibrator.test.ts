@@ -40,11 +40,18 @@ describe('calibration', () => {
     expect(r.profile.gravityPhone[1]).toBeGreaterThan(0.99);
   });
 
-  it('clamps the closed-eye threshold for very narrow eyes', () => {
+  it('judges narrow eyes by their own size (70 % of open, no fixed 0.15 floor)', () => {
     const b = createCalibrationBuffer();
     for (let t = 0; t < 10_000; t += 66) addFrame(b, f(t, { ear: 0.18 }));
     const r = finishCalibration(b);
-    expect(r.ok && r.profile.earClosedThreshold).toBe(0.15);
+    expect(r.ok && r.profile.earClosedThreshold).toBeCloseTo(0.126, 3);
+  });
+
+  it('still floors the closed-eye threshold when the calibration is implausibly low', () => {
+    const b = createCalibrationBuffer();
+    for (let t = 0; t < 10_000; t += 66) addFrame(b, f(t, { ear: 0.12 }));
+    const r = finishCalibration(b);
+    expect(r.ok && r.profile.earClosedThreshold).toBe(0.1);
   });
 
   it('rejects when the face is missing too often', () => {

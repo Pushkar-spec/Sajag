@@ -12,7 +12,7 @@ import type { Settings } from '../sync/db';
 import type { SignalSource } from '../sources/SampleBus';
 import type { ReplaySource } from '../sources/ReplaySource';
 import type { TripSummary } from '../types';
-import { resolveFlags } from '../config/intelligence';
+import { intelligenceConfig, resolveFlags } from '../config/intelligence';
 import type { TripIntelligence } from '../intelligence/tripIntelligence';
 import type { DriverChoice } from './Home';
 import { Gauge } from './Gauge';
@@ -382,6 +382,15 @@ function DebugPanel({ view }: { view: SessionView }) {
           driver {view.driver.how} {view.driver.name ?? '-'} nearest face{' '}
           {view.driver.distance != null ? view.driver.distance.toFixed(3) : '--'} (match ≤{' '}
           {SIGNATURE.matchThreshold})
+        </span>
+      )}
+      {view.cutoffs && (
+        <span className="col-span-3">
+          eye shut &lt; {view.cutoffs.earClosed.toFixed(3)} · yawn &gt; {view.cutoffs.yawnMar.toFixed(2)} ·
+          open eye today {view.cutoffs.todayEarOpen.toFixed(3)}
+          {view.cutoffs.usualEarOpen != null
+            ? ` usual ${view.cutoffs.usualEarOpen.toFixed(3)}${view.cutoffs.adjusted ? ' (adjusted)' : ''}`
+            : ` (learning ${view.cutoffs.trips}/${intelligenceConfig.personalization.cutoffMinTrips} trips)`}
         </span>
       )}
       <IntelDebug view={view} />

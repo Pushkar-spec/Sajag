@@ -26,13 +26,21 @@
  *   unknown speed now counts as moving for the microsleep override (a known parked speed keeps
  *   the no-siren rule, with a loud wake cue instead). PERCLOS in F is scaled by its face history
  *   until a full PERCLOS_WINDOW_MS exists, so one blink right after calibration no longer beeps.
+ * - 2026-12-11: narrow eyes (Patil's question). The closed-eye cut-off is 70 % of the driver's
+ *   own open-eye EAR, but a fixed 0.15 floor overrode that for anyone whose open EAR is below
+ *   0.214 (at 0.18 the eye counted as shut when only 17 % narrowed, so squinting looked like a
+ *   long closure). CALIBRATION_EAR_CLOSED_MIN 0.15 -> 0.10: the floor now only guards against a
+ *   broken calibration (a closed eye measures about 0.05 ± 0.05, Soukupová & Čech 2016). From the
+ *   5th trip a driver's calibration is also kept within ±15 % of their usual open-eye EAR
+ *   (personalization/faceCutoffs.ts). Time limits (long blink, microsleep, look-away) unchanged.
  */
 
 // ---------- Calibration (§1) ----------
 export const CALIBRATION_DURATION_MS = 10_000;
 export const CALIBRATION_EAR_OPEN_PERCENTILE = 0.8;
 export const CALIBRATION_EAR_CLOSED_RATIO = 0.7;
-export const CALIBRATION_EAR_CLOSED_MIN = 0.15;
+/** Floor for the closed-eye cut-off: guards a broken calibration only (see change log 11 Dec). */
+export const CALIBRATION_EAR_CLOSED_MIN = 0.1;
 export const CALIBRATION_EAR_CLOSED_MAX = 0.25;
 export const CALIBRATION_MIN_FACE_RATIO = 0.7;
 export const CALIBRATION_MAX_SPEED_KMH = 2;

@@ -13,13 +13,29 @@ Runs after the phone is mounted, with the car still and the driver looking at th
 | Measured | How | Used for |
 | :--- | :--- | :--- |
 | `earOpen` | 80th percentile of EAR over 10 s (ignores normal blinks) | Personal eye-closed threshold |
-| `earClosedThreshold` | `clamp(0.70 × earOpen, 0.15, 0.25)` | Closed-eye test |
+| `earClosedThreshold` | `clamp(0.70 × earOpen, 0.10, 0.25)` (floor 0.15 until 11 Dec, see below) | Closed-eye test |
 | `marClosed` | Median MAR | Yawn threshold |
 | `neutralYaw`, `neutralPitch` | Median head pose | Look-away and nod detection |
 | `gravityPhone` | Mean of `accelerationIncludingGravity`, normalised | Axis fix (up axis) |
 | `eyeModelThreshold` | `max(0.545, 95th percentile of p_closed + 0.05)`; null (model off) if above 0.95 or < 20 model outputs | Eye-state model's personal threshold |
 
 **Quality gates:** face found in ≥ 70% of frames, speed < 2 km/h, accelerometer variance low. Otherwise retry with a voice hint ("Please face the road", "Please stop the car to calibrate"). The forward axis is learned automatically on the first clear acceleration from a stop.
+
+**Narrow and wide eyes (11 Dec 2026, Patil's choice).** EAR is eye height over eye width, so face size and distance cancel out but eye shape does not: narrow eyes have a lower open-eye EAR. The closed-eye cut-off is therefore 70 % of the driver's own open eye. Until 11 Dec a fixed floor of 0.15 overrode that for anyone with an open-eye EAR below 0.214 (at 0.18 an eye narrowed by only 17 % counted as shut, so squinting into the sun looked like a long closure). The floor is now 0.10 and only catches a broken calibration: a closed eye measures about 0.05 ± 0.05 ([Soukupová & Čech 2016](https://vision.fe.uni-lj.si/cvww2016/proceedings/papers/05.pdf)).
+
+**Per-driver memory.** Each recognised driver's calibrations (open-eye EAR, resting mouth) are stored on the phone (last 10). From the 5th trip on, a new calibration is kept within ±15 % of the driver's usual open-eye EAR and ±0.05 of their usual resting mouth, so a setup taken while tired, squinting or glancing down cannot set a wrong cut-off (`app/src/personalization/faceCutoffs.ts`). Correcting the driver mid-trip re-derives the cut-offs for the chosen driver. Replays always use their own calibration. **The time limits (long blink 1 s, microsleep 2 s, look-away 4 s) and the safety overrides are the same for every driver and are never personalised.**
+
+Simulation (40 alert + 40 tiring drivers per row, 30–35 min trips, 11 Dec; simulated faces, not real ones):
+
+| Drivers | Rule | False L1+ per h (alert) | False L2+ per h (alert) | First cue before severe (tiring) |
+| :-- | :-- | :-- | :-- | :-- |
+| Narrow eyes (open EAR 0.15–0.21) | old floor 0.15 | 94.6 | 165 | 0 min (alarms from the start) |
+| Narrow eyes | 70 % of own eye | 9.0 | 11.5 | 6.4 min |
+| Usual eyes (0.24–0.34) | old and new (identical) | 3.5 | 1.8 | 6.4 min |
+| Setup with eyes wide open (×1.3) | no memory | 167 | 291 | — |
+| Setup with eyes wide open (×1.3) | memory ±15 % | 40 | 68 | — |
+
+Narrow eyes still give more false alarms than usual eyes: the same landmark jitter is a larger share of a smaller eye. A teammate with narrower eyes should check this on a real phone.
 
 ---
 

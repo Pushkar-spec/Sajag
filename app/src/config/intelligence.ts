@@ -80,6 +80,18 @@ export const intelligenceConfig = {
     /** Blinks shorter than this are landmark noise, not blinks. */
     minBlinkMs: 60,
     requireDriverConfirmation: true,
+    /**
+     * Per-driver eye and yawn cut-offs (Patil's choice, 11 Dec 2026). Each trip's calibration
+     * (open-eye EAR, resting mouth ratio) is remembered for the driver; from this many stored
+     * trips on, a new calibration is kept near the driver's usual values, so one poor calibration
+     * (tired, glare, looking down) cannot set a wrong cut-off. Never changes a time limit.
+     */
+    cutoffMinTrips: 5,
+    cutoffMaxTrips: 10,
+    /** Today's open-eye EAR may differ from the driver's usual by at most ± this fraction. */
+    cutoffEarBand: 0.15,
+    /** Today's resting mouth ratio may differ from the usual by at most ± this (absolute). */
+    cutoffMarBand: 0.05,
   },
   fatigueTrend: {
     shortWindowMs: 5 * 60_000,

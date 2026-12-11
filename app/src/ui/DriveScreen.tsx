@@ -224,17 +224,16 @@ export function DriveScreen({
   return (
     <div className={`flex h-full flex-col ${ui.bg} transition-colors`}>
       {/* Top bar */}
-      <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-2 px-4 py-3 text-xs">
+      <div className="relative mx-auto flex w-full max-w-5xl items-center justify-between gap-2 px-4 py-3 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <ModeTag view={view} />
           {source.kind === 'replay' && <span className="rounded bg-indigo-700 px-2 py-1">REPLAY</span>}
           {source.kind === 'live' && (
-            <DemoSpeed
+            <SpeedControl
               value={(source as LiveSource).simulatedSpeedKmh}
-              onChange={(kmh) => {
-                (source as LiveSource).setSimulatedSpeed(kmh);
-                onSettings?.({ ...settings, simulatedSpeedKmh: kmh });
-              }}
+              limitKmh={snap?.limitKmh ?? null}
+              onLive={(kmh) => (source as LiveSource).setSimulatedSpeed(kmh)}
+              onCommit={(kmh) => onSettings?.({ ...settings, simulatedSpeedKmh: kmh })}
             />
           )}
           {view.recording && <span className="animate-pulse rounded bg-red-600 px-2 py-1">● REC</span>}
@@ -376,7 +375,9 @@ export function DriveScreen({
           {snap?.personal && <PersonalRow p={snap.personal} />}
           {gateNote && <p className="text-xs text-sky-200">{gateNote}</p>}
           {!view.motionSeen && source.kind === 'live' && (
-            <p className="text-xs text-amber-300">No motion sensor data yet: driving events are off.</p>
+            <p className="text-xs text-amber-300">
+              No motion sensor data yet: braking and acceleration come from speed changes only.
+            </p>
           )}
           {view.calibWarnings
             .filter((w) => view.motionSeen || !w.startsWith('No motion sensor'))
@@ -646,26 +647,91 @@ function DriverChip({
 }
 
 /** Parked-demo speed, changeable during the trip (replaces GPS speed; "GPS" = real speed). */
-function DemoSpeed({ value, onChange }: { value: number | null; onChange: (kmh: number | null) => void }) {
+/**
+ * Demo speed (Patil, 12 Dec 2026): a button that opens a slider. Dragging it sets the simulated
+ * speed live, so a fast drag down is harsh braking and a fast drag up is a sudden acceleration
+ * (pipeline/speed/speedChange.ts); above the limit is speeding. "Use GPS" goes back to real speed.
+ */
+function SpeedControl({
+  value,
+  limitKmh,
+  onLive,
+  onCommit,
+}: {
+  value: number | null;
+  limitKmh: number | null;
+  onLive: (kmh: number | null) => void;
+  onCommit: (kmh: number | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [kmh, setKmh] = useState<number | null>(value);
+  const set = (v: number | null) => {
+    setKmh(v);
+    onLive(v);
+  };
+  const commit = () => onCommit(kmh);
   return (
-    <label
-      className={`flex items-center gap-1 rounded px-2 py-1 ${value != null ? 'bg-fuchsia-700' : 'bg-white/10'}`}
-      title="Demo only: replaces GPS speed. Use GPS for real drives."
-    >
-      <span>{value != null ? 'SIMULATED' : 'Speed'}</span>
-      <select
-        aria-label="Demo speed"
-        className="rounded bg-black/30 px-1"
-        value={value ?? ''}
-        onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))}
+    <>
+      <button
+        className={`rounded px-2 py-1 ${kmh != null ? 'bg-fuchsia-700' : 'bg-white/10'}`}
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        title="Demo only: replaces GPS speed. Use GPS for real drives."
       >
-        <option value="">GPS</option>
-        <option value="0">0 km/h</option>
-        <option value="30">30 km/h</option>
-        <option value="50">50 km/h</option>
-        <option value="80">80 km/h</option>
-      </select>
-    </label>
+        {kmh != null ? `Demo speed ${kmh} km/h` : 'Speed: GPS'} {open ? '▴' : '▾'}
+      </button>
+      {open && (
+        <div className="absolute left-4 right-4 top-full z-40 rounded-2xl border border-white/15 bg-[#0b1a36] p-4 text-sm shadow-2xl">
+          <div className="flex items-baseline justify-between">
+            <span className="font-semibold">Demo speed</span>
+            <span className="text-2xl font-bold tabular-nums">
+              {kmh != null ? kmh : '--'} <span className="text-xs text-slate-400">km/h</span>
+            </span>
+          </div>
+          <input
+            type="range"
+            aria-label="Demo speed"
+            min={0}
+            max={140}
+            step={1}
+            value={kmh ?? 0}
+            className="mt-3 w-full accent-fuchsia-500"
+            onChange={(e) => set(Number(e.target.value))}
+            onPointerUp={commit}
+            onKeyUp={commit}
+          />
+          <div className="relative h-4 text-[10px] text-slate-400">
+            <span className="absolute left-0">0</span>
+            {limitKmh != null && limitKmh > 10 && limitKmh < 130 && (
+              <span
+                className="absolute -translate-x-1/2 text-amber-300"
+                style={{ left: `${(limitKmh / 140) * 100}%` }}
+              >
+                limit {limitKmh}
+              </span>
+            )}
+            <span className="absolute right-0">140</span>
+          </div>
+          <p className="mt-2 text-xs text-slate-300">
+            Drag down fast = harsh braking. Drag up fast = sudden acceleration. Above the limit = speeding.
+          </p>
+          <div className="mt-3 flex gap-2">
+            <button
+              className="rounded-lg border border-white/10 bg-[#1b2f52]/90 px-3 py-1.5"
+              onClick={() => {
+                set(null);
+                onCommit(null);
+              }}
+            >
+              Use GPS
+            </button>
+            <button className="rounded-lg bg-white/10 px-3 py-1.5" onClick={() => setOpen(false)}>
+              Close
+            </button>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 

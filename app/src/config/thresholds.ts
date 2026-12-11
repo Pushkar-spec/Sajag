@@ -190,6 +190,12 @@ export const SWERVE_FLIP_WINDOW_MS = 2000;
 /** If |a_up| exceeds this while a longitudinal event is active, treat it as a pothole / speed breaker. */
 export const POTHOLE_UP_G = 0.5;
 export const SEVERITY_MAX_SCALE = 2;
+/** Speed-change braking / acceleration (pipeline/speed/speedChange.ts): window and repeat gap. */
+export const SPEED_CHANGE_MIN_MS = 300;
+export const SPEED_CHANGE_MAX_MS = 2500;
+export const SPEED_CHANGE_COOLDOWN_MS = 3000;
+/** A motion-sensor event of the same type this recently: the speed-change one is a duplicate. */
+export const SPEED_CHANGE_DEDUP_MS = 4000;
 export const POINTS_HARSH_BRAKE = 25;
 export const POINTS_RAPID_ACCEL = 15;
 export const POINTS_SHARP_TURN = 20;

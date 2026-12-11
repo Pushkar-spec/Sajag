@@ -35,6 +35,7 @@ import {
   type MotionState,
 } from '../pipeline/motion/events';
 import { createSpeedingState, stepSpeeding, type SpeedingState } from '../pipeline/speed/speeding';
+import { createSpeedChangeState, stepSpeedChange } from '../pipeline/speed/speedChange';
 import { AlertLadder, type LadderAction, type OverrideKind } from '../alerts/ladder';
 import { WarningModes, type WarningAction, type WarningView } from '../alerts/warningModes';
 import {
@@ -281,6 +282,7 @@ export class Engine {
     for (const e of stepMotion(this.motion, s.t, v, this.newId)) {
       this.driving.add(e.t + e.durationMs, pointsFor(e.type, e.severity * T.SEVERITY_MAX_SCALE));
       this.record(e);
+      this.lastMotionEventT[e.type] = s.t;
     }
     this.intel?.onMotion(s.t, s.accG, this.motion.last, this.speedKmh, this.axis.forwardLearned);
     this.tick(false);
@@ -314,8 +316,18 @@ export class Engine {
     const sp = stepSpeeding(this.speeding, g.t, g.speedKmh, this.limit?.limitKmh ?? null, this.newId);
     this.driving.add(g.t, sp.points);
     for (const e of sp.events) this.record(e);
+    // Harsh braking / rapid acceleration from the speed change (GPS or the demo slider), unless
+    // the motion sensor already reported the same thing.
+    for (const e of stepSpeedChange(this.speedChange, g.t, g.speedKmh, this.newId)) {
+      if (g.t - (this.lastMotionEventT[e.type] ?? -Infinity) < T.SPEED_CHANGE_DEDUP_MS) continue;
+      this.driving.add(e.t + e.durationMs, pointsFor(e.type, e.severity * T.SEVERITY_MAX_SCALE));
+      this.record(e);
+    }
     this.tick(true);
   }
+
+  private speedChange = createSpeedChangeState();
+  private lastMotionEventT: Partial<Record<EventType, number>> = {};
 
   /** Driver pressed I'M OK. */
   /**
@@ -474,7 +486,8 @@ export class Engine {
     // Speed gate (Patil, 12 Dec): see WARN_MIN_SPEED_KMH. Unknown speed counts as stopped.
     const speedNow = this.speedKmh ?? 0;
     const fast = speedNow >= T.WARN_MIN_SPEED_KMH;
-    const rolling = speedNow >= T.WARN_EYES_MIN_SPEED_KMH;
+    // Braking to a stop: the car was rolling a moment ago, so the brake event still counts.
+    const rolling = Math.max(speedNow, this.prevSpeedKmh ?? 0) >= T.WARN_EYES_MIN_SPEED_KMH;
     if (this.pendingNoFaceMs != null && this.ladder.level < 4 && !cueSaidIt && fast)
       actions.push({ kind: 'face_missing', ms: Math.round(this.pendingNoFaceMs) });
     this.pendingNoFaceMs = null;

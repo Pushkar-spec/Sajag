@@ -55,7 +55,13 @@ export class LiveSource implements SignalSource {
     this.stopped = false;
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
-      video: { facingMode: 'user', width: { ideal: this.opts.width ?? 640 }, height: { ideal: 480 } },
+      video: {
+        facingMode: 'user',
+        width: { ideal: this.opts.width ?? 640 },
+        height: { ideal: 480 },
+        // Ask for 30 fps: without this, some Android phones drop to 15 fps in dim light.
+        frameRate: { ideal: 30 },
+      },
     });
     this.video.srcObject = this.stream;
     await this.video.play();

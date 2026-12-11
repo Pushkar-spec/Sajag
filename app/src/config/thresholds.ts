@@ -63,15 +63,29 @@ export const FACE_ID_MIN_CODES = 2;
 export const FACE_ID_MATCH_DIST = 0.55;
 /** Two stored drivers closer to the face than this gap apart = unsure: calibrate normally. */
 export const FACE_ID_AMBIGUOUS_GAP = 0.05;
-/** Face-code distance above this from the current driver counts as a different person. */
-export const FACE_ID_SWITCH_DIST = 0.65;
+/**
+ * Face-code distance above this from the current driver counts as a different person. Was 0.65;
+ * 0.6 (dlib's own cut-off) since Patil's phone test (11 Dec): a swap between two teammates was
+ * not detected, and South Asian faces sit closer together on this network than on LFW.
+ */
+export const FACE_ID_SWITCH_DIST = 0.6;
+/** At or below this the face is clearly the current driver (only then is their code updated). */
+export const FACE_ID_SAME_DIST = 0.5;
 /** Head turned more than this from the calibrated pose: no face code (frontal faces only). */
 export const FACE_ID_MAX_POSE_DEG = 15;
 /** Trips/codes averaged into a stored face code (later ones keep adapting it slowly). */
 export const FACE_ID_MAX_COUNT = 20;
+/** Background driver check: head within this of the calibrated pose (wider than for learning). */
+export const FACE_ID_CHECK_POSE_DEG = 25;
 /** During the trip, check who is driving this often (background, nothing shown). */
 export const DRIVER_CHECK_INTERVAL_MS = 12_000;
-/** Consecutive "different person" checks needed before the driver is switched (≈ 24 s). */
+/** Face gone at least this long (someone may have left the seat): check again quickly. */
+export const DRIVER_GAP_MS = 3_000;
+/** Quick re-check interval after a face gap or a first "different person" result. */
+export const DRIVER_RECHECK_MS = 2_000;
+/** Quick re-checks stop this long after the face came back (unless a check said "different"). */
+export const DRIVER_SUSPECT_MS = 20_000;
+/** Consecutive "different person" checks needed before the driver is switched (≈ 4 s after a seat change). */
 export const DRIVER_SWITCH_CONFIRMATIONS = 2;
 /** A new driver's calibration is refined from each window of this length… */
 export const CAL_REFINE_WINDOW_MS = 300_000;

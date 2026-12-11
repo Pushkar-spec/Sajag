@@ -38,6 +38,7 @@ import { createProfile, mergeTrip } from '../personalization/baselineEngine';
 import { nearestDriver, SIGNATURE, signatureFrom, updateSignature } from '../personalization/faceSignature';
 import { faceCutoffs, rememberCalibration } from '../personalization/faceCutoffs';
 import {
+  DriverCheckClock,
   DriverWatch,
   fromSaved,
   isDifferentDriver,
@@ -213,7 +214,7 @@ export class DriveSession {
   private saved: SavedCalibration | null = null;
   private refine = new RefineWindow();
   private watch = new DriverWatch();
-  private lastCheckT = -Infinity;
+  private checkClock = new DriverCheckClock();
   private checking = false;
   /** Recent frontal face proportions and frames (background check and calibration). */
   private recentShapes: number[][] = [];
@@ -488,6 +489,12 @@ export class DriveSession {
   private trackDriver(video: HTMLVideoElement, f: FaceFeatures, t: number) {
     const cal = this.tripCal;
     if (!cal || !this.engine) return;
+    // Face back after a gap: someone may have changed seats. Forget the frames from before the gap
+    // (they may be the previous driver); the check clock now checks again quickly.
+    if (this.checkClock.seen(t, f.faceFound)) {
+      this.recentFrames = [];
+      this.recentShapes = [];
+    }
     this.recentFrames.push(f);
     while (this.recentFrames.length && this.recentFrames[0].t < t - T.CALIBRATION_DURATION_MS)
       this.recentFrames.shift();
@@ -521,9 +528,12 @@ export class DriveSession {
       }
     }
 
-    // Background driver check.
-    if (this.checking || !frontal || t - this.lastCheckT < T.DRIVER_CHECK_INTERVAL_MS) return;
-    this.lastCheckT = t;
+    // Background driver check: every 12 s, or every 2 s after a face gap or a first "different".
+    const checkable =
+      f.faceFound &&
+      Math.abs(f.yawDeg - cal.neutralYawDeg) <= T.FACE_ID_CHECK_POSE_DEG &&
+      Math.abs(f.pitchDeg - cal.neutralPitchDeg) <= T.FACE_ID_CHECK_POSE_DEG;
+    if (this.checking || !checkable || !this.checkClock.due(t, this.watch.pending)) return;
     const signature = signatureFrom(this.recentShapes);
     const m = this.faceId;
     const lm = this.tracker.lastLandmarks;
@@ -542,8 +552,10 @@ export class DriveSession {
       code: this.tripCode?.v ?? this.baseline.faceDescriptor?.v ?? null,
       signature: this.tripSignature ?? this.baseline.faceSignature?.v ?? null,
     };
-    const different = isDifferentDriver(ref, now);
+    const others = this.profiles.filter((p) => p.profileId !== this.baseline?.profileId);
+    const different = isDifferentDriver(ref, now, others);
     if (different === false) {
+      this.checkClock.settle();
       // Same person: keep their face code and proportions up to date for this trip.
       if (now.code) this.tripCode = updateDescriptor(this.tripCode, now.code);
       if (!this.tripSignature && now.signature) this.tripSignature = now.signature;
@@ -593,6 +605,7 @@ export class DriveSession {
     this.saved = p.savedCalibration ?? null;
     this.refine.reset();
     this.watch.reset();
+    this.checkClock.settle();
     const today = this.recentCalibration();
     this.needsCal = !today && !p.savedCalibration;
     if (p.savedCalibration) this.applyCalibration(fromSaved(p.savedCalibration, today ?? this.tripCal!));

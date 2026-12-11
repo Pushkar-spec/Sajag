@@ -3,8 +3,8 @@
  *  - recogniseDriver: match this face to a driver stored on the phone, by face code (128 numbers
  *    from the face recognition network, FaceIdModel.ts) and, when no code is available, by face
  *    proportions (faceSignature.ts);
- *  - isDifferentDriver + DriverWatch: the background check during the trip (every ~12 s, two
- *    "different person" results in a row = the driver has changed);
+ *  - isDifferentDriver + DriverWatch: the background check during the trip (every ~12 s, every
+ *    2 s after the face was gone for 3 s; two "different person" results in a row = new driver);
  *  - SavedCalibration: a recognised driver starts with their stored eye and mouth calibration
  *    instead of the 10 s calibration; a new driver's calibration is refined from each 5-minute
  *    window of driving until one hour is learned, within a band around the first calibration.
@@ -86,13 +86,33 @@ export function recogniseDriver(id: FaceIdentity, profiles: PersonalBaselineProf
 
 /**
  * Is the face now a different person from the reference (the current driver)? true / false, or
- * null when it cannot be told (no comparable measurement). Face code when both sides have one,
- * else face proportions with twice the recognition threshold (proportions are noisier).
+ * null when it cannot be told. With face codes: more than FACE_ID_SWITCH_DIST away, or clearly
+ * closer to another stored driver, is "different"; within FACE_ID_SAME_DIST is "same"; anything
+ * between is unsure (null), so a new face is never averaged into the current driver's code.
+ * Without codes, face proportions: within the match threshold = same, beyond twice it = different.
  */
-export function isDifferentDriver(ref: FaceIdentity, now: FaceIdentity): boolean | null {
-  if (ref.code && now.code) return faceIdDistance(ref.code, now.code) > T.FACE_ID_SWITCH_DIST;
-  if (ref.signature && now.signature)
-    return signatureDistance(ref.signature, now.signature) > 2 * SIGNATURE.matchThreshold;
+export function isDifferentDriver(
+  ref: FaceIdentity,
+  now: FaceIdentity,
+  others: PersonalBaselineProfile[] = [],
+): boolean | null {
+  if (ref.code && now.code) {
+    const d = faceIdDistance(ref.code, now.code);
+    if (d > T.FACE_ID_SWITCH_DIST) return true;
+    const known = others.some(
+      (p) =>
+        p.faceDescriptor &&
+        faceIdDistance(now.code!, p.faceDescriptor.v) <= T.FACE_ID_MATCH_DIST &&
+        faceIdDistance(now.code!, p.faceDescriptor.v) + T.FACE_ID_AMBIGUOUS_GAP <= d,
+    );
+    if (known) return true;
+    return d <= T.FACE_ID_SAME_DIST ? false : null;
+  }
+  if (ref.signature && now.signature) {
+    const d = signatureDistance(ref.signature, now.signature);
+    if (d > 2 * SIGNATURE.matchThreshold) return true;
+    return d <= SIGNATURE.matchThreshold ? false : null;
+  }
   return null;
 }
 
@@ -114,6 +134,42 @@ export class DriverWatch {
   }
   get pending() {
     return this.misses;
+  }
+}
+
+/**
+ * When to run the background driver check: every DRIVER_CHECK_INTERVAL_MS normally; every
+ * DRIVER_RECHECK_MS for DRIVER_SUSPECT_MS after the face comes back from a gap of DRIVER_GAP_MS or
+ * more (someone may have changed seats), and while a "different person" result awaits confirming.
+ */
+export class DriverCheckClock {
+  private lastFaceT: number | null = null;
+  private lastCheckT = -Infinity;
+  private suspectUntil = -Infinity;
+
+  /** Call for every face frame. Returns true when the face has just come back after a gap. */
+  seen(t: number, faceFound: boolean): boolean {
+    if (!faceFound) return false;
+    const back = this.lastFaceT != null && t - this.lastFaceT >= T.DRIVER_GAP_MS;
+    this.lastFaceT = t;
+    if (back) {
+      this.suspectUntil = t + T.DRIVER_SUSPECT_MS;
+      this.lastCheckT = -Infinity;
+    }
+    return back;
+  }
+
+  /** A check is due now (and is counted as started). */
+  due(t: number, pending: number): boolean {
+    const quick = t < this.suspectUntil || pending > 0;
+    if (t - this.lastCheckT < (quick ? T.DRIVER_RECHECK_MS : T.DRIVER_CHECK_INTERVAL_MS)) return false;
+    this.lastCheckT = t;
+    return true;
+  }
+
+  /** Same driver confirmed, or the switch is done: back to the normal interval. */
+  settle() {
+    this.suspectUntil = -Infinity;
   }
 }
 

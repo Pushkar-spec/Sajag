@@ -6,7 +6,7 @@
  */
 import * as T from '../config/thresholds';
 import { clamp, mean, median, normalize, norm, percentile, std } from '../lib/math';
-import type { CalibrationProfile, FaceFeatures, Vec3 } from '../types';
+import type { CalibrationProfile, FaceFeatures, GeoSample, Vec3 } from '../types';
 
 export interface CalibrationBuffer {
   startT: number | null;
@@ -31,6 +31,13 @@ export function addMotion(b: CalibrationBuffer, accG: Vec3) {
 }
 export function addSpeed(b: CalibrationBuffer, speedKmh: number | null) {
   if (speedKmh != null) b.speeds.push(speedKmh);
+}
+/**
+ * GPS sample during calibration. A simulated speed (Settings → simulate speed, parked desk demos)
+ * is skipped: the car is really still, so it must not trigger "please stop the car".
+ */
+export function addGeo(b: CalibrationBuffer, g: Pick<GeoSample, 'speedKmh' | 'simulated'>) {
+  if (!g.simulated) addSpeed(b, g.speedKmh);
 }
 
 export function progress(b: CalibrationBuffer, t: number): number {

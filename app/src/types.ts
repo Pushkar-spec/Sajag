@@ -24,6 +24,11 @@ export type GeoSample = {
   speedKmh: number | null;
   accuracyM: number;
   heading: number | null;
+  /**
+   * Set when the speed comes from Settings → simulate speed (parked desk demos). The phone is
+   * not really moving, so calibration's "please stop the car" speed gate ignores these samples.
+   */
+  simulated?: true;
 };
 export type Sample = FrameSample | MotionSample | GeoSample;
 export type SensorSample = MotionSample | GeoSample;

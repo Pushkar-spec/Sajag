@@ -22,6 +22,15 @@
  * - 2026-12-11: device test: TrueDepth eye closure unreliable in dim light. Added a 3-frame
  *   median, an open level that follows the light (30 s rolling median, capped) and hysteresis
  *   (TD_EYE_*, TD_BASELINE_*); ARKit events now at 60 Hz.
+ * - 2026-12-11 (evening): device test: still not accurate in low (not dark) light. Eye decision
+ *   is now per eye: each eye's closed level follows the size of the driver's natural blinks
+ *   (dim light squeezes ARKit's range), the two eyes are weighted by how cleanly they follow
+ *   blinks versus their noise, and the smoothing grows with the measured noise (TD_RANGE_*,
+ *   TD_BLINK_*, TD_NOISE_*, TD_EYE_MEDIAN_MAX_MS). The previous logic stays selectable
+ *   ('simple'). Glance guard: while ARKit's gaze-down value is raised, the closed level may not
+ *   follow the squeeze as far (TD_LOOK_DOWN_*), so a dashboard glance in very dim light is not
+ *   read as closed eyes. Optional night camera mode and screen face light (TD_NIGHT_*,
+ *   TD_FACE_LIGHT_*). All checked in simulation only.
  */
 
 // ---------- Calibration (§1) ----------
@@ -134,6 +143,95 @@ export const TD_BASELINE_UPDATE_MS = 1000;
 export const TD_BASELINE_MAX_SHIFT = 0.5;
 /** Hysteresis: once closed (P80), the eye counts as open again only below this fraction. */
 export const TD_EYE_REOPEN_FRACTION = 0.5;
+/**
+ * Round 2 (11 Dec evening), adaptive eye decision (pipeline/face/tdEye.ts). Also signal-processing
+ * settings, not validated detection thresholds: the P80 cut-off and hysteresis above still decide.
+ * All "noise" values are fractions of the driver's own open-to-closed span.
+ */
+/** Noise is measured on open-eye frames over the last 2 s (robust MAD), refreshed every 250 ms. */
+export const TD_NOISE_WINDOW_MS = 2000;
+export const TD_NOISE_UPDATE_MS = 250;
+/** Noise assumed per eye before any is measured (old profiles without per-eye calibration). */
+export const TD_NOISE_DEFAULT = 0.1;
+/** Smoothing grows until the remaining noise is about this (the P80 cut-off is then 10 σ away)... */
+export const TD_EYE_NOISE_TARGET = 0.08;
+/** ...but the running median never spans more than this, so 1 s / 2 s episode rules stay on time. */
+export const TD_EYE_MEDIAN_MAX_MS = 300;
+/** A noise floor for the eye weights, so a near-silent (possibly stuck) eye cannot take over. */
+export const TD_EYE_NOISE_FLOOR = 0.03;
+/** Each usable eye keeps at least this share of the combined value. */
+export const TD_EYE_MIN_SHARE = 0.1;
+/**
+ * Natural blinks (used to follow the current range and to check each eye responds): a combined
+ * excursion, in units of the calibrated span, above max(TD_BLINK_CANDIDATE_MIN,
+ * TD_BLINK_CANDIDATE_SIGMAS × noise), at least 2 frames long and at most TD_BLINK_SAMPLE_MAX_MS
+ * (longer ones may be glances, not blinks). Blink sizes only update the range while that level is
+ * at most TD_BLINK_RANGE_MAX_LEVEL: in heavier noise blinks cannot be told from noise, so the range
+ * stays where it was.
+ */
+export const TD_BLINK_CANDIDATE_MIN = 0.25;
+export const TD_BLINK_CANDIDATE_SIGMAS = 4;
+export const TD_BLINK_RANGE_MAX_LEVEL = 0.5;
+export const TD_BLINK_SAMPLE_MAX_MS = 500;
+/** Median of the last 7 natural blinks per eye; estimates need at least 3. */
+export const TD_BLINK_SAMPLES = 7;
+export const TD_BLINK_MIN_SAMPLES = 3;
+/**
+ * A natural blink must start from the open level (combined value below this just before it), so
+ * that while the open level is still catching up with a light change, drift is not taken for blinks.
+ */
+export const TD_BLINK_PRE_MAX = 0.2;
+/** An eye's blink size only counts if it moved at least this share of the other eye's movement. */
+export const TD_BLINK_MIN_RESPONSE = 0.5;
+/** After a blink, skip this long before measuring noise again (the eyelid is still settling). */
+export const TD_BLINK_QUIET_MS = 150;
+/**
+ * The closed level may follow smaller natural blinks down to this fraction of the calibrated
+ * open-to-closed span above the current open level; it never rises above the calibrated level.
+ * Simulation (11 Dec): 0.4 keeps closures found when dim light squeezes the range to 40 %, 0.5
+ * misses some of them; but at 0.4 a long look down at the dashboard can then read like a closed
+ * eye, so the glance guard below raises this floor while ARKit reports a downward gaze.
+ */
+export const TD_RANGE_MIN_SCALE = 0.4;
+/**
+ * Glance guard. The upper eyelid follows the eye when you look down, so a glance at the
+ * dashboard raises eyeBlink as well. While ARKit's gaze value (mean of eyeLookDownLeft/Right,
+ * 3-frame median) is at least TD_LOOK_DOWN_RISE above its own 30 s median (and for
+ * TD_LOOK_DOWN_HOLD_MS after, while the lids come back up), the closed level may only fall to
+ * TD_RANGE_MIN_SCALE_LOOKING_DOWN of the span. The guard never changes while the eyes are judged
+ * closed, so a closure already found is never cut short by a gaze reading. It only matters when
+ * the range is squeezed below that floor (very dim light). Engineering guesses checked in
+ * simulation only; tune from the night-test log ("look", "lk", "ld" columns).
+ */
+export const TD_LOOK_DOWN_RISE = 0.2;
+export const TD_LOOK_DOWN_HOLD_MS = 300;
+export const TD_RANGE_MIN_SCALE_LOOKING_DOWN = 0.5;
+/**
+ * Display only: remaining noise after smoothing (upper spread plus any offset towards "closed")
+ * below GOOD reads "good", below FAIR "fair", else "noisy".
+ */
+export const TD_EYE_NOISE_GOOD = 0.1;
+export const TD_EYE_NOISE_FAIR = 0.2;
+/**
+ * Adaptive logic's hysteresis: once closed (P80), the eye counts as open again below
+ * 0.8 − max(TD_EYE_HYST_MIN, TD_EYE_HYST_SIGMAS × remaining noise), never below
+ * TD_EYE_REOPEN_FRACTION. A band sized to the noise stops flicker without latching a droopy
+ * (60–70 % closed) eye as "closed" after a blink, which the fixed 0.5 band did.
+ */
+export const TD_EYE_HYST_MIN = 0.1;
+export const TD_EYE_HYST_SIGMAS = 3;
+/** Display only: no natural blink seen for this long while tracked = the reading may be stuck. */
+export const TD_NO_BLINK_WARN_MS = 30_000;
+/**
+ * Night camera "auto": during the first 1.5 s of tracking, if the camera's exposure already fills
+ * ≥ 90 % of the frame time (it cannot gather more light at this frame rate), switch once to the
+ * iPhone's slower face-tracking video format (if it has one) so each frame can expose longer.
+ */
+export const TD_NIGHT_DECIDE_MS = 1500;
+export const TD_NIGHT_EXPOSURE_FILL = 0.9;
+/** Screen face light levels (off, low, medium, high): screen brightness and ring width (vw). */
+export const TD_FACE_LIGHT_BRIGHTNESS = [0, 0.6, 0.8, 1] as const;
+export const TD_FACE_LIGHT_RING_VW = [0, 6, 9, 12] as const;
 /**
  * Sign applied to ARKit's face pitch (camera space) so that looking DOWN is negative.
  * Derived from ARKit's axes (docs); verify on the first device test like PITCH_SIGN.

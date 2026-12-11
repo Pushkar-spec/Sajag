@@ -9,7 +9,14 @@
 import * as T from '../../config/thresholds';
 import { uuid } from '../../lib/math';
 import type { CalibrationProfile, DetectorEvent, FaceFeatures } from '../../types';
-import { createTdEyeState, stepTdEye, tdEyeGap, type TdEyeState } from './tdEye';
+import {
+  createTdEyeState,
+  stepTdEye,
+  tdEyeDiagnostics,
+  tdEyeGap,
+  type TdEyeDiagnostics,
+  type TdEyeState,
+} from './tdEye';
 
 export interface FaceContext {
   speedKmh: number | null;
@@ -61,7 +68,7 @@ export interface FaceState {
   lastTiltT: number;
   /** First open-eye frame during a closure (the closure ends after CLOSURE_REOPEN_MS open). */
   openSince: number | null;
-  /** TrueDepth eye-signal conditioning (filter, light-following open level, hysteresis). */
+  /** TrueDepth eye decision (simple and adaptive logics, see tdEye.ts). */
   tdEye: TdEyeState;
 }
 
@@ -126,7 +133,15 @@ function eyesClosedFor(
   if (f.source === 'truedepth') {
     const td = profile.trueDepth;
     if (td == null || f.eyeClosure == null) return false;
-    return stepTdEye(s.tdEye, f.t, f.eyeClosure, td);
+    // Per-eye values when the frame has them (replays of older logs carry only the mean).
+    return stepTdEye(
+      s.tdEye,
+      f.t,
+      f.eyeClosureL ?? f.eyeClosure,
+      f.eyeClosureR ?? f.eyeClosure,
+      td,
+      f.eyeLookDown ?? null,
+    );
   }
   return isEyeClosed(f, profile.earClosedThreshold, profile.eyeModelThreshold ?? null, frontal);
 }
@@ -394,9 +409,8 @@ export interface FaceTemporalMetrics {
   currentYawnMs: number;
   /** Head nods in the last 5 min, per minute. */
   nodsPerMin: number;
-  /** TrueDepth only: current open level and closed cut-off after low-light conditioning. */
-  tdOpenLevel: number | null;
-  tdClosedCut: number | null;
+  /** TrueDepth only (null on camera trips): live state of the eye decision (tdEye.ts). */
+  td: TdEyeDiagnostics | null;
 }
 
 export function temporalMetrics(s: FaceState, t: number): FaceTemporalMetrics {
@@ -420,7 +434,6 @@ export function temporalMetrics(s: FaceState, t: number): FaceTemporalMetrics {
     meanYawnMs: mean(s.yawnMs),
     currentYawnMs: s.yawn ? Math.max(0, t - s.yawn.start) : 0,
     nodsPerMin: nods / (T.EPISODE_COUNT_WINDOW_MS / 60_000),
-    tdOpenLevel: s.tdEye.openLevel,
-    tdClosedCut: s.tdEye.closeCut,
+    td: tdEyeDiagnostics(s.tdEye, t),
   };
 }

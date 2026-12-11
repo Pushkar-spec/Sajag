@@ -46,7 +46,11 @@ export function Home(props: {
       return;
     }
     const opts = { simulatedSpeedKmh: settings.simulatedSpeedKmh };
-    props.onStart(useTrueDepth ? new TrueDepthSource(opts) : new LiveSource(opts));
+    props.onStart(
+      useTrueDepth
+        ? new TrueDepthSource({ ...opts, nightCamera: settings.tdNightCamera ?? 'auto' })
+        : new LiveSource(opts),
+    );
   };
 
   return (
@@ -67,7 +71,7 @@ export function Home(props: {
       {useTrueDepth && (
         <p className="text-center text-xs text-slate-400">
           Face sensor: iPhone TrueDepth (beta). Calibration adds two short steps: eyes closed, then mouth wide
-          open.
+          open. In a dark cabin, turn on Face light before calibrating.
         </p>
       )}
       <button className="rounded-xl bg-slate-700 p-4 text-lg" onClick={props.onReplay}>
@@ -120,6 +124,49 @@ export function Home(props: {
               >
                 <option value="camera">Camera</option>
                 <option value="truedepth">iPhone TrueDepth</option>
+              </select>
+            </label>
+          )}
+          {useTrueDepth && (
+            <label className="flex items-center justify-between gap-3">
+              <span>
+                Night camera
+                <span className="block text-xs text-slate-400">
+                  Slower video so each frame gathers more light, plus HDR where the iPhone offers it. Auto
+                  turns it on at the start of a trip when the camera is already at its longest exposure.
+                </span>
+              </span>
+              <select
+                className="rounded bg-slate-700 p-2"
+                value={settings.tdNightCamera ?? 'auto'}
+                onChange={(e) =>
+                  props.onSettings({ ...settings, tdNightCamera: e.target.value as 'auto' | 'on' | 'off' })
+                }
+              >
+                <option value="auto">Auto</option>
+                <option value="on">On</option>
+                <option value="off">Off</option>
+              </select>
+            </label>
+          )}
+          {useTrueDepth && (
+            <label className="flex items-center justify-between gap-3">
+              <span>
+                Eye logic
+                <span className="block text-xs text-slate-400">
+                  Adaptive weighs each eye and adjusts to dim light. Simple is the previous version. Both run
+                  and are saved in the night-test log; this picks which one raises alerts.
+                </span>
+              </span>
+              <select
+                className="rounded bg-slate-700 p-2"
+                value={settings.tdEyeLogic ?? 'adaptive'}
+                onChange={(e) =>
+                  props.onSettings({ ...settings, tdEyeLogic: e.target.value as 'adaptive' | 'simple' })
+                }
+              >
+                <option value="adaptive">Adaptive</option>
+                <option value="simple">Simple</option>
               </select>
             </label>
           )}

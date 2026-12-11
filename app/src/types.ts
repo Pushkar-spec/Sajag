@@ -74,6 +74,34 @@ export interface TrueDepthCalibration {
   jawYawn: number | null;
   /** Yawning at or above this jawOpen; null = TrueDepth yawn detection is off for this profile. */
   yawnJawThreshold: number | null;
+  /**
+   * Per-eye levels (calibrations from 11 Dec evening on). Missing on older profiles: both eyes then
+   * use the mean levels above.
+   */
+  left?: TdEyeCalibration | null;
+  right?: TdEyeCalibration | null;
+  /**
+   * Which eye-closure logic decides (pipeline/face/tdEye.ts): 'adaptive' (per eye, default) or
+   * 'simple' (the 11 Dec morning logic). Both always run so they can be compared.
+   */
+  logic?: 'adaptive' | 'simple';
+}
+
+/** One eye's TrueDepth calibration (ARKit eyeBlink coefficient, 0–1). */
+export interface TdEyeCalibration {
+  /** Median eyeBlink while looking ahead with eyes open. */
+  open: number;
+  /** Median eyeBlink during the guided "close your eyes" step. */
+  closed: number;
+  /**
+   * Size of this eye's natural blinks during the look-ahead (median peak minus open level), or
+   * null if no blink was seen. Reference for following dim-light range changes.
+   */
+  blinkAmp: number | null;
+  /** Noise of the open eye as a fraction of (closed − open), or null if not measured. */
+  noise: number | null;
+  /** false = this eye's closed level did not separate from its open level: never used. */
+  usable: boolean;
 }
 
 // ---------- Per-frame face features ----------
@@ -98,6 +126,14 @@ export interface FaceFeatures {
   jawOpen?: number | null;
   /** TrueDepth only: ARKit ambient light estimate (lumens, ~1000 = well lit), for the low-light study. */
   ambientIntensity?: number | null;
+  /** TrueDepth only: ARKit eyeBlinkLeft / eyeBlinkRight coefficients (0–1), per eye. */
+  eyeClosureL?: number | null;
+  eyeClosureR?: number | null;
+  /** TrueDepth only: mean ARKit eyeLookDownLeft/Right (0–1). Logged to study look-down cross-talk. */
+  eyeLookDown?: number | null;
+  /** TrueDepth only: camera exposure time of this frame (ms) and ARKit's image-noise level (0–1). */
+  exposureMs?: number | null;
+  grain?: number | null;
 }
 
 // ---------- Events ----------

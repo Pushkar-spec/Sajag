@@ -26,6 +26,7 @@ import { SpeedLimitService } from '../pipeline/speed/speedLimit';
 import { SampleBus, type SignalSource } from '../sources/SampleBus';
 import { SessionRecorder } from '../sources/SessionRecorder';
 import type { TrueDepthSource, TrueDepthStats } from '../sources/TrueDepthSource';
+import { tdEyeLogFields } from '../pipeline/face/tdEye';
 import { SajagTrueDepth } from '../native/trueDepth';
 import { idbLimitCache, putEvent, putTrip, saveCalibration } from '../sync/db';
 import type { CalibrationProfile, FaceFeatures, Language, RiskState, Sample, TripSummary } from '../types';
@@ -72,6 +73,8 @@ export interface DriveSessionOptions {
   onTripEnd?: () => void;
   /** Load the eye-state model as a second opinion on eye closure (default true). */
   eyeModel?: boolean;
+  /** TrueDepth trips: which eye-closure logic decides (default 'adaptive'; both always run). */
+  tdEyeLogic?: 'adaptive' | 'simple';
 }
 
 export class DriveSession {
@@ -234,6 +237,11 @@ export class DriveSession {
       return;
     }
     this.engine?.handleFace(f);
+    const td = this.trueDepthSource;
+    if (td?.logging && this.engine) {
+      const fields = tdEyeLogFields(this.engine.tdEyeState());
+      if (fields) td.annotate(fields);
+    }
   }
 
   private finishCalibration() {
@@ -275,6 +283,8 @@ export class DriveSession {
       this.update({ calibStep: 'look', calibProgress: 0, calibHint: r.hint });
       return;
     }
+    // r.profile.trueDepth is the same object: the chosen logic travels with the profile.
+    r.trueDepth.logic = this.opts.tdEyeLogic ?? 'adaptive';
     this.update({ trueDepthProfile: r.trueDepth });
     this.beginDriving(r.profile, [...td.warnings, ...r.warnings]);
   }
@@ -351,6 +361,17 @@ export class DriveSession {
 
   markTrueDepthLog(label: string) {
     this.trueDepthSource?.mark(label);
+  }
+
+  /** Screen face light for TrueDepth trips: 0 = off … 3 = high. */
+  async setFaceLight(level: number) {
+    const td = this.trueDepthSource;
+    if (!td) return;
+    try {
+      await td.setFaceLight(level);
+    } finally {
+      this.publishSnapshot();
+    }
   }
 
   /** Saves the log to the app's Documents folder (Files app) and returns its path. */

@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { DriveSession, type SessionView } from '../engine/DriveSession';
 import { download } from '../sources/SessionRecorder';
 import { EVENT_LABELS } from '../config/i18n';
-import { NO_FACE_WARN_MOVING_MS } from '../config/thresholds';
+import { NO_FACE_WARN_MOVING_MS, TD_FACE_LIGHT_RING_VW } from '../config/thresholds';
 import type { Settings } from '../sync/db';
 import type { SignalSource } from '../sources/SampleBus';
 import type { ReplaySource } from '../sources/ReplaySource';
@@ -56,6 +56,7 @@ export function DriveScreen({
       },
       onTripEnd: () => syncNow(),
       eyeModel: settings.eyeModel !== false,
+      tdEyeLogic: settings.tdEyeLogic ?? 'adaptive',
     });
     session.current = s;
     void s.start();
@@ -167,218 +168,247 @@ export function DriveScreen({
   const smsHref = view.sos && family ? `sms:${family}?body=${sosBody}` : null;
   const serviceSmsHref = view.sos && service ? `sms:${service}?body=${sosBody}` : null;
   void now;
+  // Face light (TrueDepth): a warm ring around the screen plus higher screen brightness, so the
+  // screen lights the driver's face in a dark cabin. The UI stays inside the ring.
+  const faceLight = trueDepth ? (view.trueDepth?.faceLight ?? 0) : 0;
+  const ring = TD_FACE_LIGHT_RING_VW[faceLight] ?? 0;
+  const faceLightButton = trueDepth && (
+    <button
+      className={`rounded-lg px-4 py-2 ${faceLight ? 'bg-amber-200 text-slate-900' : 'bg-slate-700'}`}
+      onClick={() => void session.current?.setFaceLight((faceLight + 1) % TD_FACE_LIGHT_RING_VW.length)}
+    >
+      Face light: {FACE_LIGHT_LABELS[faceLight]}
+    </button>
+  );
 
   return (
-    <div className={`flex h-full flex-col ${ui.bg} transition-colors`}>
-      {/* Top bar */}
-      <div className="flex items-center justify-between gap-2 p-3 text-xs">
-        <div className="flex items-center gap-2">
-          <span className="rounded bg-slate-700 px-2 py-1" title="Rules only: ML models not loaded yet">
-            {snap?.mode === 'full' ? 'AI mode' : 'Basic mode'}
-          </span>
-          {source.kind === 'replay' && <span className="rounded bg-indigo-700 px-2 py-1">REPLAY</span>}
-          {trueDepth && <span className="rounded bg-sky-700 px-2 py-1">TrueDepth</span>}
-          {settings.simulatedSpeedKmh != null && source.kind === 'live' && (
-            <span className="rounded bg-fuchsia-700 px-2 py-1">
-              SIMULATED {settings.simulatedSpeedKmh} km/h
+    <div className="h-full" style={ring ? { padding: `${ring}vw`, background: FACE_LIGHT_COLOR } : undefined}>
+      <div
+        className={`flex h-full flex-col ${ui.bg} transition-colors ${ring ? 'overflow-hidden rounded-2xl' : ''}`}
+      >
+        {/* Top bar */}
+        <div className="flex items-center justify-between gap-2 p-3 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="rounded bg-slate-700 px-2 py-1" title="Rules only: ML models not loaded yet">
+              {snap?.mode === 'full' ? 'AI mode' : 'Basic mode'}
             </span>
-          )}
-          {view.recording && <span className="animate-pulse rounded bg-red-600 px-2 py-1">● REC</span>}
-        </div>
-        <span className="text-slate-300">{view.fps.toFixed(0)} fps</span>
-      </div>
-
-      {view.phase === 'calibrating' ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center">
-          {trueDepth ? (
-            <div className="flex h-24 w-48 items-center justify-center rounded-xl bg-black text-sm text-slate-300">
-              TrueDepth: {view.face?.faceFound ? 'face tracked' : 'no face'}
-            </div>
-          ) : (
-            <div ref={previewRef} className="h-48 w-36 overflow-hidden rounded-xl bg-black" />
-          )}
-          <h2 className="text-2xl font-bold">Calibrating…</h2>
-          <p className="text-slate-300">
-            {view.calibStep === 'eyes_closed'
-              ? 'Close your eyes until you hear the next instruction.'
-              : view.calibStep === 'mouth_open'
-                ? 'Open your mouth wide, like a yawn, until you hear the next instruction.'
-                : 'Car still, look at the road ahead for 10 seconds.'}
-          </p>
-          <div className="h-3 w-64 overflow-hidden rounded-full bg-slate-700">
-            <div
-              className="h-full bg-emerald-400 transition-all"
-              style={{ width: `${view.calibProgress * 100}%` }}
-            />
+            {source.kind === 'replay' && <span className="rounded bg-indigo-700 px-2 py-1">REPLAY</span>}
+            {trueDepth && <span className="rounded bg-sky-700 px-2 py-1">TrueDepth</span>}
+            {settings.simulatedSpeedKmh != null && source.kind === 'live' && (
+              <span className="rounded bg-fuchsia-700 px-2 py-1">
+                SIMULATED {settings.simulatedSpeedKmh} km/h
+              </span>
+            )}
+            {view.recording && <span className="animate-pulse rounded bg-red-600 px-2 py-1">● REC</span>}
           </div>
-          <p className="text-sm text-slate-400">
-            {view.face?.faceFound ? 'Face found' : 'Looking for your face…'}
-          </p>
-          {view.calibHint && <p className="rounded bg-amber-900/60 p-2 text-amber-200">{view.calibHint}</p>}
+          <span className="text-slate-300">{view.fps.toFixed(0)} fps</span>
         </div>
-      ) : (
-        <div className="flex flex-1 flex-col items-center gap-3 overflow-hidden px-4">
-          <div className="relative">
-            <Gauge value={snap?.risk ?? 0} color={ui.ring} label={ui.label} />
-            {!trueDepth && (
+
+        {view.phase === 'calibrating' ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center">
+            {trueDepth ? (
+              <div className="flex h-24 w-48 items-center justify-center rounded-xl bg-black text-sm text-slate-300">
+                TrueDepth: {view.face?.faceFound ? 'face tracked' : 'no face'}
+              </div>
+            ) : (
+              <div ref={previewRef} className="h-48 w-36 overflow-hidden rounded-xl bg-black" />
+            )}
+            <h2 className="text-2xl font-bold">Calibrating…</h2>
+            <p className="text-slate-300">
+              {view.calibStep === 'eyes_closed'
+                ? 'Close your eyes until you hear the next instruction.'
+                : view.calibStep === 'mouth_open'
+                  ? 'Open your mouth wide, like a yawn, until you hear the next instruction.'
+                  : 'Car still, look at the road ahead for 10 seconds.'}
+            </p>
+            <div className="h-3 w-64 overflow-hidden rounded-full bg-slate-700">
               <div
-                ref={previewRef}
-                className="absolute -right-16 top-0 h-24 w-16 overflow-hidden rounded-lg bg-black opacity-80"
+                className="h-full bg-emerald-400 transition-all"
+                style={{ width: `${view.calibProgress * 100}%` }}
               />
+            </div>
+            <p className="text-sm text-slate-400">
+              {view.face?.faceFound ? 'Face found' : 'Looking for your face…'}
+            </p>
+            {view.calibHint && <p className="rounded bg-amber-900/60 p-2 text-amber-200">{view.calibHint}</p>}
+            {faceLightButton && (
+              <div className="flex flex-col items-center gap-1 text-xs text-slate-400">
+                {faceLightButton}
+                <span>
+                  Dark cabin? Turn the face light on before calibrating, and keep it on for the drive.
+                </span>
+              </div>
             )}
           </div>
-          {(snap?.noFaceMs ?? 0) >= NO_FACE_WARN_MOVING_MS && (
-            <div className="w-full rounded-xl bg-amber-500/90 px-4 py-2 text-center font-semibold text-slate-900">
-              Can&apos;t see your face. Look at the road and check the camera.
-            </div>
-          )}
-          {countdown != null && (
-            <div className="rounded-xl bg-black/40 px-4 py-2 text-center text-xl font-bold">
-              Alerting your family in {countdown} s
-            </div>
-          )}
-          {view.sos && (
-            <div className="w-full rounded-xl bg-black/40 p-3 text-center">
-              <p className="font-bold">SOS triggered</p>
-              {source.kind === 'replay' && !settings.allowReplaySos && (
-                <p className="text-sm">Replay: no real alert was sent.</p>
-              )}
-              {typeof sosNotified === 'number' && (
-                <p className="text-sm">Sent to {sosNotified} linked contact(s).</p>
-              )}
-              {sosNotified === 'sending' && <p className="text-sm">Sending to your family / fleet…</p>}
-              <div className="mt-2 flex flex-wrap justify-center gap-2">
-                {smsHref && (
-                  <a className="rounded-lg bg-white px-4 py-2 font-semibold text-red-700" href={smsHref}>
-                    Text family
-                  </a>
-                )}
-                {serviceSmsHref && (
-                  <a
-                    className="rounded-lg bg-white px-4 py-2 font-semibold text-red-700"
-                    href={serviceSmsHref}
-                  >
-                    Text emergency service
-                  </a>
-                )}
-                {service && (
-                  <a
-                    className="rounded-lg bg-amber-300 px-4 py-2 font-semibold text-slate-900"
-                    href={`tel:${service}`}
-                  >
-                    Call emergency service
-                  </a>
-                )}
-              </div>
-              {!smsHref && !service && (
-                <p className="text-sm">Add an emergency contact in settings to send an SOS text.</p>
+        ) : (
+          <div className="flex flex-1 flex-col items-center gap-3 overflow-hidden px-4">
+            <div className="relative">
+              <Gauge value={snap?.risk ?? 0} color={ui.ring} label={ui.label} />
+              {!trueDepth && (
+                <div
+                  ref={previewRef}
+                  className="absolute -right-16 top-0 h-24 w-16 overflow-hidden rounded-lg bg-black opacity-80"
+                />
               )}
             </div>
-          )}
-          <div className="grid w-full grid-cols-2 gap-2 text-sm">
-            <Bar label="Fatigue" value={snap?.fatigue ?? 0} />
-            <Bar label="Driving" value={snap?.driving ?? 0} />
-          </div>
-          <div className="flex w-full items-center justify-between rounded-xl bg-black/30 p-3">
-            <div>
-              <div className="text-3xl font-bold">
-                {snap?.speedKmh != null ? Math.round(snap.speedKmh) : '--'}
+            {(snap?.noFaceMs ?? 0) >= NO_FACE_WARN_MOVING_MS && (
+              <div className="w-full rounded-xl bg-amber-500/90 px-4 py-2 text-center font-semibold text-slate-900">
+                Can&apos;t see your face. Look at the road and check the camera.
               </div>
-              <div className="text-xs text-slate-400">km/h</div>
+            )}
+            {countdown != null && (
+              <div className="rounded-xl bg-black/40 px-4 py-2 text-center text-xl font-bold">
+                Alerting your family in {countdown} s
+              </div>
+            )}
+            {view.sos && (
+              <div className="w-full rounded-xl bg-black/40 p-3 text-center">
+                <p className="font-bold">SOS triggered</p>
+                {source.kind === 'replay' && !settings.allowReplaySos && (
+                  <p className="text-sm">Replay: no real alert was sent.</p>
+                )}
+                {typeof sosNotified === 'number' && (
+                  <p className="text-sm">Sent to {sosNotified} linked contact(s).</p>
+                )}
+                {sosNotified === 'sending' && <p className="text-sm">Sending to your family / fleet…</p>}
+                <div className="mt-2 flex flex-wrap justify-center gap-2">
+                  {smsHref && (
+                    <a className="rounded-lg bg-white px-4 py-2 font-semibold text-red-700" href={smsHref}>
+                      Text family
+                    </a>
+                  )}
+                  {serviceSmsHref && (
+                    <a
+                      className="rounded-lg bg-white px-4 py-2 font-semibold text-red-700"
+                      href={serviceSmsHref}
+                    >
+                      Text emergency service
+                    </a>
+                  )}
+                  {service && (
+                    <a
+                      className="rounded-lg bg-amber-300 px-4 py-2 font-semibold text-slate-900"
+                      href={`tel:${service}`}
+                    >
+                      Call emergency service
+                    </a>
+                  )}
+                </div>
+                {!smsHref && !service && (
+                  <p className="text-sm">Add an emergency contact in settings to send an SOS text.</p>
+                )}
+              </div>
+            )}
+            <div className="grid w-full grid-cols-2 gap-2 text-sm">
+              <Bar label="Fatigue" value={snap?.fatigue ?? 0} />
+              <Bar label="Driving" value={snap?.driving ?? 0} />
             </div>
-            <div className="text-right">
-              <div className="text-xl font-semibold">{snap?.limitKmh ?? '--'}</div>
-              <div className="text-xs text-slate-400">
-                limit{snap?.limitAdvisory ? ' (advisory)' : ' (OSM)'}
+            <div className="flex w-full items-center justify-between rounded-xl bg-black/30 p-3">
+              <div>
+                <div className="text-3xl font-bold">
+                  {snap?.speedKmh != null ? Math.round(snap.speedKmh) : '--'}
+                </div>
+                <div className="text-xs text-slate-400">km/h</div>
+              </div>
+              <div className="text-right">
+                <div className="text-xl font-semibold">{snap?.limitKmh ?? '--'}</div>
+                <div className="text-xs text-slate-400">
+                  limit{snap?.limitAdvisory ? ' (advisory)' : ' (OSM)'}
+                </div>
               </div>
             </div>
-          </div>
-          <div className="flex min-h-8 w-full flex-wrap gap-2">
-            {(snap?.reasons ?? []).map((r) => (
-              <span key={r} className="rounded-full bg-black/40 px-3 py-1 text-sm">
-                {EVENT_LABELS[r] ?? r}
-              </span>
+            <div className="flex min-h-8 w-full flex-wrap gap-2">
+              {(snap?.reasons ?? []).map((r) => (
+                <span key={r} className="rounded-full bg-black/40 px-3 py-1 text-sm">
+                  {EVENT_LABELS[r] ?? r}
+                </span>
+              ))}
+            </div>
+            {!view.motionSeen && source.kind === 'live' && (
+              <p className="text-xs text-amber-300">No motion sensor data yet: driving events are off.</p>
+            )}
+            {view.calibWarnings.map((w) => (
+              <p key={w} className="text-xs text-amber-300">
+                {w}
+              </p>
             ))}
+            <button
+              className="self-start text-xs text-slate-400 underline"
+              onClick={() => setMonitor((v) => !v)}
+              aria-expanded={monitor}
+            >
+              {monitor ? 'Hide face monitor' : 'Show face monitor'}
+            </button>
+            {monitor && <FaceMonitor view={view} />}
+            {view.trueDepth?.logging && (
+              <div className="flex w-full flex-wrap gap-1 text-xs">
+                {NIGHT_TEST_MARKS.map((m) => (
+                  <button
+                    key={m}
+                    className="rounded bg-sky-800 px-2 py-1"
+                    onClick={() => session.current?.markTrueDepthLog(m)}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+            )}
+            {logMsg && <p className="text-xs text-sky-300">{logMsg}</p>}
+            {debug && <DebugPanel view={view} />}
           </div>
-          {!view.motionSeen && source.kind === 'live' && (
-            <p className="text-xs text-amber-300">No motion sensor data yet: driving events are off.</p>
-          )}
-          {view.calibWarnings.map((w) => (
-            <p key={w} className="text-xs text-amber-300">
-              {w}
-            </p>
-          ))}
-          <button
-            className="self-start text-xs text-slate-400 underline"
-            onClick={() => setMonitor((v) => !v)}
-            aria-expanded={monitor}
-          >
-            {monitor ? 'Hide face monitor' : 'Show face monitor'}
+        )}
+
+        {/* I'M OK: ≥ 25% of screen height, always reachable */}
+        <button
+          className={`mx-3 rounded-3xl text-4xl font-black tracking-wide ${
+            level >= 2 ? 'bg-white text-red-700' : 'bg-emerald-500 text-slate-900'
+          }`}
+          style={{ minHeight: '26vh' }}
+          onClick={() => session.current?.imOk()}
+        >
+          I&apos;M OK
+        </button>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
+          <button className="rounded-lg bg-slate-700 px-4 py-2" onClick={end}>
+            End trip
           </button>
-          {monitor && <FaceMonitor view={view} />}
-          {view.trueDepth?.logging && (
-            <div className="flex w-full flex-wrap gap-1 text-xs">
-              {NIGHT_TEST_MARKS.map((m) => (
+          {view.phase === 'driving' && faceLightButton}
+          {trueDepth && view.phase === 'driving' && (
+            <button className="rounded-lg bg-slate-700 px-4 py-2" onClick={toggleTrueDepthLog}>
+              {view.trueDepth?.logging ? 'Save night-test log' : 'Night-test log'}
+            </button>
+          )}
+          {source.kind === 'live' && !trueDepth && view.phase === 'driving' && (
+            <button className="rounded-lg bg-slate-700 px-4 py-2" onClick={toggleRecording}>
+              {view.recording ? 'Stop recording' : 'Record session'}
+            </button>
+          )}
+          {source.kind === 'replay' && (
+            <div className="flex gap-1">
+              {[1, 2, 4].map((r) => (
                 <button
-                  key={m}
-                  className="rounded bg-sky-800 px-2 py-1"
-                  onClick={() => session.current?.markTrueDepthLog(m)}
+                  key={r}
+                  className={`rounded px-3 py-2 ${rate === r ? 'bg-indigo-500' : 'bg-slate-700'}`}
+                  onClick={() => {
+                    setRate(r);
+                    (source as ReplaySource).setRate(r);
+                  }}
                 >
-                  {m}
+                  {r}×
                 </button>
               ))}
             </div>
           )}
-          {logMsg && <p className="text-xs text-sky-300">{logMsg}</p>}
-          {debug && <DebugPanel view={view} />}
         </div>
-      )}
-
-      {/* I'M OK: ≥ 25% of screen height, always reachable */}
-      <button
-        className={`mx-3 rounded-3xl text-4xl font-black tracking-wide ${
-          level >= 2 ? 'bg-white text-red-700' : 'bg-emerald-500 text-slate-900'
-        }`}
-        style={{ minHeight: '26vh' }}
-        onClick={() => session.current?.imOk()}
-      >
-        I&apos;M OK
-      </button>
-
-      <div className="flex items-center justify-between gap-2 p-3 text-sm">
-        <button className="rounded-lg bg-slate-700 px-4 py-2" onClick={end}>
-          End trip
-        </button>
-        {trueDepth && view.phase === 'driving' && (
-          <button className="rounded-lg bg-slate-700 px-4 py-2" onClick={toggleTrueDepthLog}>
-            {view.trueDepth?.logging ? 'Save night-test log' : 'Night-test log'}
-          </button>
-        )}
-        {source.kind === 'live' && !trueDepth && view.phase === 'driving' && (
-          <button className="rounded-lg bg-slate-700 px-4 py-2" onClick={toggleRecording}>
-            {view.recording ? 'Stop recording' : 'Record session'}
-          </button>
-        )}
-        {source.kind === 'replay' && (
-          <div className="flex gap-1">
-            {[1, 2, 4].map((r) => (
-              <button
-                key={r}
-                className={`rounded px-3 py-2 ${rate === r ? 'bg-indigo-500' : 'bg-slate-700'}`}
-                onClick={() => {
-                  setRate(r);
-                  (source as ReplaySource).setRate(r);
-                }}
-              >
-                {r}×
-              </button>
-            ))}
-          </div>
-        )}
       </div>
     </div>
   );
 }
+
+/** Face light levels (TD_FACE_LIGHT_BRIGHTNESS / TD_FACE_LIGHT_RING_VW) and the ring colour. */
+const FACE_LIGHT_LABELS = ['off', 'low', 'medium', 'high'];
+const FACE_LIGHT_COLOR = '#ffe4c4';
 
 function Bar({ label, value }: { label: string; value: number }) {
   const color = value >= 60 ? 'bg-red-500' : value >= 40 ? 'bg-amber-400' : 'bg-emerald-400';
@@ -411,17 +441,42 @@ function DebugPanel({ view }: { view: SessionView }) {
   const m = s?.faceMetrics;
   const td = view.trueDepth;
   const tp = view.trueDepthProfile;
-  const n = (x: number | null | undefined, d = 2) => (x == null || !Number.isFinite(x) ? '--' : x.toFixed(d));
+  const d = m?.td;
+  const n = (x: number | null | undefined, dp = 2) =>
+    x == null || !Number.isFinite(x) ? '--' : x.toFixed(dp);
   return (
     <div className="grid w-full grid-cols-3 gap-1 rounded-lg bg-black/50 p-2 font-mono text-[11px]">
       {f?.source === 'truedepth' ? (
         <>
           <span>blink {n(f.eyeClosure, 2)}</span>
+          <span>
+            L {n(f.eyeClosureL, 2)} R {n(f.eyeClosureR, 2)}
+          </span>
           <span>jaw {n(f.jawOpen, 2)}</span>
-          <span>light {n(f.ambientIntensity, 0)} lm</span>
-          <span>closed≥{n(m?.tdClosedCut ?? tp?.eyeClosedThreshold)}</span>
-          <span>open≈{n(m?.tdOpenLevel ?? tp?.blinkOpen)}</span>
+          <span>closed≥{n(d?.closedCutRaw ?? tp?.eyeClosedThreshold)}</span>
+          <span>open≈{n(d?.openRaw ?? tp?.blinkOpen)}</span>
           <span>yawn≥{n(tp?.yawnJawThreshold)}</span>
+          <span>
+            v {n(d?.value)} {d?.logic ?? ''}
+          </span>
+          <span>noise {n(d?.noise)}</span>
+          <span>L share {n((d?.leftShare ?? 0.5) * 100, 0)}%</span>
+          <span>range {n(d?.rangeScale)}</span>
+          <span>smooth {d?.windowMs ?? '--'} ms</span>
+          <span>
+            adapt/simple {d ? `${d.closedAdaptive ? 'C' : 'o'}/${d.closedSimple ? 'C' : 'o'}` : '--'}
+          </span>
+          <span>light {n(f.ambientIntensity, 0)} lm</span>
+          <span>exp {n(td?.exposureMs, 1)} ms</span>
+          <span>grain {n(td?.grain)}</span>
+          <span>
+            {td?.camera
+              ? `${td.camera.fps} fps${td.camera.hdr ? ' HDR' : ''}${td.camera.lowLight ? ' night' : ''}`
+              : 'camera --'}
+          </span>
+          <span>
+            look↓ {n(f.eyeLookDown)} (+{n(d?.lookRise)}){d?.lookingDown ? ' glance guard' : ''}
+          </span>
           <span>tracked {n((td?.trackedRatio10s ?? 0) * 100, 0)}%</span>
         </>
       ) : (

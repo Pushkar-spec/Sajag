@@ -28,6 +28,13 @@ export interface Settings {
    * 'truedepth' = iPhone TrueDepth / ARKit face tracking. Ignored where TrueDepth is unavailable.
    */
   faceSensor?: 'camera' | 'truedepth';
+  /**
+   * TrueDepth only: night camera mode. 'auto' (default) switches once at the start of a trip if
+   * the camera is already at its longest exposure; 'on' always; 'off' never.
+   */
+  tdNightCamera?: 'auto' | 'on' | 'off';
+  /** TrueDepth only: eye-closure logic that decides ('adaptive' default, 'simple' = 11 Dec morning). */
+  tdEyeLogic?: 'adaptive' | 'simple';
   /** Demo only: let a replay send a real SOS (shows the SOS on the dashboard during the pitch). */
   allowReplaySos?: boolean;
   /** Sajag cloud (optional). Without it the app works fully offline and nothing is synced. */

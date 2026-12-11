@@ -15,11 +15,17 @@
  * driver is asked to repeat: no silent fallback threshold. If only the yawn step fails, the trip
  * runs without TrueDepth yawn detection and says so.
  *
+ * Per eye (11 Dec evening): each eye also gets its own open / closed levels, its open-eye noise and
+ * the size of its natural blinks in the look-ahead step (measured with the same blink detector the
+ * drive uses, pipeline/face/tdEye.ts). An eye whose closed level does not separate is marked
+ * unusable and the other eye carries the decision (with a warning).
+ *
  * Pure: samples are pushed in; no plugin, DOM or clock access. Never decides alerts.
  */
 import * as T from '../config/thresholds';
 import { median, percentile } from '../lib/math';
-import type { CalibrationProfile, FaceFeatures, TrueDepthCalibration } from '../types';
+import { createTdAdaptiveState, stepTdAdaptive } from '../pipeline/face/tdEye';
+import type { CalibrationProfile, FaceFeatures, TdEyeCalibration, TrueDepthCalibration } from '../types';
 
 export type TdStep = 'eyes_closed' | 'mouth_open';
 
@@ -27,6 +33,9 @@ export interface TdCalibBuffer {
   step: TdStep;
   stepStart: number | null;
   eyesClosed: number[];
+  /** Per-eye values of the eyes-closed step (frames that carry them). */
+  eyesClosedL: number[];
+  eyesClosedR: number[];
   mouthOpen: number[];
 }
 
@@ -34,6 +43,8 @@ export const createTdCalibBuffer = (): TdCalibBuffer => ({
   step: 'eyes_closed',
   stepStart: null,
   eyesClosed: [],
+  eyesClosedL: [],
+  eyesClosedR: [],
   mouthOpen: [],
 });
 
@@ -53,7 +64,13 @@ export function addTdFrame(b: TdCalibBuffer, f: FaceFeatures): 'continue' | 'nex
     return 'done';
   }
   if (elapsed < T.TD_CALIB_STEP_SETTLE_MS || !f.faceFound) return 'continue';
-  if (b.step === 'eyes_closed' && f.eyeClosure != null) b.eyesClosed.push(f.eyeClosure);
+  if (b.step === 'eyes_closed' && f.eyeClosure != null) {
+    b.eyesClosed.push(f.eyeClosure);
+    if (f.eyeClosureL != null && f.eyeClosureR != null) {
+      b.eyesClosedL.push(f.eyeClosureL);
+      b.eyesClosedR.push(f.eyeClosureR);
+    }
+  }
   if (b.step === 'mouth_open' && f.jawOpen != null) b.mouthOpen.push(f.jawOpen);
   return 'continue';
 }
@@ -114,7 +131,72 @@ export function finishTdCalibration(
     jawYawn: jawYawn == null ? null : round3(jawYawn),
     yawnJawThreshold,
   };
+  const eyes = perEyeCalibration(lookFrames, b, trueDepth);
+  if (eyes) {
+    trueDepth.left = eyes.left;
+    trueDepth.right = eyes.right;
+    if (!eyes.left.usable || !eyes.right.usable) {
+      warnings.push(
+        `Your ${eyes.left.usable ? 'right' : 'left'} eye was hard to read (shadow or angle). ` +
+          'Sajag relies on the other eye this trip; more even light on your face helps.',
+      );
+    }
+  }
   return { ok: true, trueDepth, profile: { ...base, eyeModelThreshold: null, trueDepth }, warnings };
+}
+
+/**
+ * Per-eye levels, open-eye noise and natural-blink size. Returns null when the frames carry no
+ * per-eye values, or when neither eye separates on its own (the mean levels are then used).
+ */
+function perEyeCalibration(
+  lookFrames: FaceFeatures[],
+  b: TdCalibBuffer,
+  mean: TrueDepthCalibration,
+): { left: TdEyeCalibration; right: TdEyeCalibration } | null {
+  const look = lookFrames.filter(
+    (f): f is FaceFeatures & { eyeClosureL: number; eyeClosureR: number } =>
+      f.faceFound && f.eyeClosureL != null && f.eyeClosureR != null,
+  );
+  if (look.length < T.CALIBRATION_MIN_FRAMES || b.eyesClosedL.length < T.TD_CALIB_MIN_STEP_FRAMES) {
+    return null;
+  }
+  const one = (openVals: number[], closedVals: number[]): TdEyeCalibration => {
+    const open = median(openVals);
+    const closed = median(closedVals);
+    const usable = closed > percentile(openVals, SEPARATION_QUANTILE);
+    const noise = usable
+      ? (1.4826 * median(openVals.map((v) => Math.abs(v - open)))) / (closed - open)
+      : null;
+    return {
+      open: round3(open),
+      closed: round3(closed),
+      blinkAmp: null,
+      noise: noise == null ? null : round3(noise),
+      usable,
+    };
+  };
+  const left = one(
+    look.map((f) => f.eyeClosureL),
+    b.eyesClosedL,
+  );
+  const right = one(
+    look.map((f) => f.eyeClosureR),
+    b.eyesClosedR,
+  );
+  if (!left.usable && !right.usable) return null;
+  // Natural blinks in the look-ahead, found by the drive's own blink detector.
+  const sim = createTdAdaptiveState();
+  const cal: TrueDepthCalibration = { ...mean, left, right };
+  for (const f of look) stepTdAdaptive(sim, f.t, f.eyeClosureL, f.eyeClosureR, cal);
+  const size = (amps: number[], c: TdEyeCalibration) => {
+    if (!c.usable || !amps.length) return null;
+    const span = c.closed - c.open;
+    return round3(Math.min(span, Math.max(0.3 * span, median(amps))));
+  };
+  left.blinkAmp = size(sim.L.amps, left);
+  right.blinkAmp = size(sim.R.amps, right);
+  return { left, right };
 }
 
 /** Upper quartile: above everyday blinks / speech in the look-ahead step. */

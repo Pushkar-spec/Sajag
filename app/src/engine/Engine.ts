@@ -20,6 +20,7 @@ import {
   type FaceState,
   type FaceTemporalMetrics,
 } from '../pipeline/face/episodes';
+import type { TdEyeState } from '../pipeline/face/tdEye';
 import {
   createAxisState,
   learnForward,
@@ -143,6 +144,11 @@ export class Engine {
   }
 
   // ------------------------------------------------------------------ inputs
+
+  /** Read-only: the TrueDepth eye decision state (night-test log, debug). */
+  tdEyeState(): TdEyeState {
+    return this.face.tdEye;
+  }
 
   handleFace(f: FaceFeatures) {
     this.advance(f.t);

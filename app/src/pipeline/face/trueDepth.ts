@@ -36,16 +36,19 @@ export function headPoseFromArkitMatrix(m: ArrayLike<number>): HeadPose {
 const finite01 = (x: unknown): number | null =>
   typeof x === 'number' && Number.isFinite(x) ? Math.min(1, Math.max(0, x)) : null;
 
+const finite = (x: unknown): number | null => (typeof x === 'number' && Number.isFinite(x) ? x : null);
+
 /** One ARKit frame → FaceFeatures on the session clock `t` (ms). */
 export function trueDepthFeatures(frame: TrueDepthFrame, t: number): FaceFeatures {
-  const ambient =
-    typeof frame.ambientIntensity === 'number' && Number.isFinite(frame.ambientIntensity)
-      ? frame.ambientIntensity
-      : null;
+  const ambient = finite(frame.ambientIntensity);
+  // Camera state travels with every frame, tracked or not (the low-light study needs both).
+  const camera = { exposureMs: finite(frame.exposureMs), grain: finite01(frame.grain) };
   const bs = frame.blendShapes;
   const left = finite01(bs?.eyeBlinkLeft);
   const right = finite01(bs?.eyeBlinkRight);
   const jaw = finite01(bs?.jawOpen);
+  const downL = finite01(bs?.eyeLookDownLeft);
+  const downR = finite01(bs?.eyeLookDownRight);
   const m = frame.faceTransform;
   const ok = frame.tracked && left != null && right != null && Array.isArray(m) && m.length === 16;
   if (!ok) {
@@ -63,6 +66,10 @@ export function trueDepthFeatures(frame: TrueDepthFrame, t: number): FaceFeature
       eyeClosure: null,
       jawOpen: null,
       ambientIntensity: ambient,
+      eyeClosureL: null,
+      eyeClosureR: null,
+      eyeLookDown: null,
+      ...camera,
     };
   }
   return {
@@ -75,9 +82,14 @@ export function trueDepthFeatures(frame: TrueDepthFrame, t: number): FaceFeature
     pYawn: null,
     source: 'truedepth',
     // Mean of both eyes: a drowsy closure is two-sided; a one-eyed wink or squint is halved.
+    // The per-eye values travel too: the adaptive decision (tdEye.ts) weighs each eye separately.
     eyeClosure: (left + right) / 2,
     jawOpen: jaw,
     ambientIntensity: ambient,
+    eyeClosureL: left,
+    eyeClosureR: right,
+    eyeLookDown: downL != null && downR != null ? (downL + downR) / 2 : null,
+    ...camera,
   };
 }
 

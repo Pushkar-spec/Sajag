@@ -92,6 +92,73 @@ describe('TrueDepth calibration', () => {
     expect(r.warnings[0]).toMatch(/Yawn detection is off/);
   });
 
+  it('per eye: own open / closed levels, noise and natural-blink size from the look-ahead', () => {
+    // Per-eye frames: the right eye reads a little higher than the left (uneven light).
+    const lr = (x: FaceFeatures, dr: number): FaceFeatures => ({
+      ...x,
+      eyeClosureL: x.eyeClosure,
+      eyeClosureR: Math.min(1, (x.eyeClosure ?? 0) + dr),
+    });
+    const lookFrames = look().map((x) => lr(x, 0.05));
+    const b = createTdCalibBuffer();
+    for (let t = 20_000; t < 31_000; t += 33.3) {
+      const step = b.step;
+      const r = addTdFrame(
+        b,
+        lr(f(t, step === 'eyes_closed' ? 0.85 : 0.04, step === 'mouth_open' ? 0.7 : 0.03), 0.05),
+      );
+      if (r === 'done') break;
+    }
+    const r = finishTdCalibration(base(lookFrames), lookFrames, b);
+    if (!r.ok) throw new Error(r.hint);
+    const { left, right } = r.trueDepth;
+    expect(left?.usable).toBe(true);
+    expect(right?.usable).toBe(true);
+    expect(left?.closed).toBe(0.85);
+    expect(right?.closed).toBe(0.9);
+    expect(right!.open - left!.open).toBeCloseTo(0.05, 2);
+    // The look-ahead's natural blinks (0.9 for 200 ms) were found by the drive's blink detector.
+    expect(left?.blinkAmp).not.toBeNull();
+    expect(left!.blinkAmp!).toBeGreaterThan(0.6);
+    expect(left!.noise!).toBeGreaterThan(0);
+    expect(r.warnings).toEqual([]);
+  });
+
+  it('per eye: an eye that does not close in the guided step is not used, with a warning', () => {
+    const lr = (x: FaceFeatures, closedStep: boolean): FaceFeatures => ({
+      ...x,
+      eyeClosureL: closedStep ? 0.05 : x.eyeClosure, // left eye "stuck" open (deep shadow)
+      eyeClosureR: x.eyeClosure,
+    });
+    const lookFrames = look().map((x) => lr(x, false));
+    const b = createTdCalibBuffer();
+    for (let t = 20_000; t < 31_000; t += 33.3) {
+      const step = b.step;
+      const r = addTdFrame(
+        b,
+        lr(
+          f(t, step === 'eyes_closed' ? 0.9 : 0.04, step === 'mouth_open' ? 0.7 : 0.03),
+          step === 'eyes_closed',
+        ),
+      );
+      if (r === 'done') break;
+    }
+    const r = finishTdCalibration(base(lookFrames), lookFrames, b);
+    if (!r.ok) throw new Error(r.hint);
+    expect(r.trueDepth.left?.usable).toBe(false);
+    expect(r.trueDepth.right?.usable).toBe(true);
+    expect(r.warnings.join(' ')).toMatch(/left eye was hard to read/);
+  });
+
+  it('older frames without per-eye values: mean levels only (no left / right)', () => {
+    const lookFrames = look();
+    const { b } = guided(0.9, 0.7);
+    const r = finishTdCalibration(base(lookFrames), lookFrames, b);
+    if (!r.ok) throw new Error(r.hint);
+    expect(r.trueDepth.left).toBeUndefined();
+    expect(r.trueDepth.right).toBeUndefined();
+  });
+
   it('ignores the first part of each step (instruction + reaction time)', () => {
     const { b } = guided(0.9, 0.7);
     // 5 s steps at 30 Hz, first 2.5 s skipped: ~75 samples each, not ~150.

@@ -56,9 +56,11 @@ the camera path **or** TrueDepth (Settings › Face sensor, iOS app only; defaul
 | Method / event | What it does |
 | :--- | :--- |
 | `checkSupport()` | `{ supported, platform, cameraPermission }`; `supported` is `ARFaceTrackingConfiguration.isSupported`. |
-| `startTracking({ maxRateHz })` | Asks camera permission, runs `ARFaceTrackingConfiguration` (1 face, light estimation on). |
+| `startTracking({ maxRateHz, lowLight })` | Asks camera permission, runs `ARFaceTrackingConfiguration` (1 face, light estimation on; `lowLight` = night camera mode). Resolves `{ fps, width, height, hdr, lowLight }`. |
+| `setCameraMode({ lowLight })` | Switches night camera mode while tracking runs (slower video format if offered, HDR where supported). |
+| `setFaceLight({ brightness })` | Screen brightness 0–1 for the face light; `null` restores the previous brightness (also restored on stop). |
 | `stopTracking()` | Pauses and releases the AR session. |
-| `addListener('faceMetrics', fn)` | One event per frame (default 30 Hz): `timestamp`, `tracked`, 8 blend shapes, 4×4 face pose relative to the camera, `ambientIntensity`. |
+| `addListener('faceMetrics', fn)` | One event per frame (60 Hz since 11 Dec): `timestamp`, `tracked`, 10 blend shapes (incl. `eyeLookDownLeft/Right`), 4×4 face pose relative to the camera, `ambientIntensity`, `exposureMs`, `grain` (ARKit image noise). |
 | `addListener('trackingStatus', fn)` | `failed` / `interrupted` / `resumed`. |
 | `saveLog({ name, text })` | Saves the opt-in night-test log to the app's Documents folder (Files app). Added for §6. |
 
@@ -106,6 +108,57 @@ New (`TD_*`), because the camera's EAR / MAR cut-offs are on a different scale:
   fell from ~57 / min to < 1 / min, and a real 2.5 s closure is still a microsleep. That is a
   simulation, not device data: confirm with a night-test log. The closed level still comes from
   calibration, so **calibrate in the same light as the drive** (every trip calibrates anew).
+* **Adaptive eye decision (11 Dec evening, after "good, but not enough").** Logic `adaptive` in
+  `pipeline/face/tdEye.ts` is now the default; the morning version (`simple`) stays selectable in
+  Settings › Eye logic. **Both run on every frame and both are logged**, so one night-test log
+  compares them. Per eye:
+  1. the open level follows the light (as before);
+  2. the closed level follows the **range squeeze**: in dim light a learned estimator drifts towards
+     the middle, so a closed eye may read only ~0.6. The driver's own natural blinks show the
+     current range; if they are smaller than at calibration, the closed level is lowered in
+     proportion (never above the calibrated level, never below 40 % of the calibrated span);
+  3. **glance guard**: the upper lid follows the eye when you look down, so a dashboard glance
+     raises eyeBlink too. While ARKit's own gaze value (`eyeLookDown`) is ≥ 0.2 above its 30 s
+     median (plus 300 ms), the floor in 2 is 50 % instead of 40 %. It never changes while the eyes
+     are judged closed, so a closure already found is never cut short by a gaze reading;
+  4. each eye is weighted by (blink response / noise)²: an eye in shadow, or one that stopped
+     following the blinks, counts less (each usable eye keeps ≥ 10 %). Calibration now stores
+     per-eye levels and warns if one eye could not be read.
+
+  Then on the combined value: a running median whose length grows with the measured noise (3 frames
+  in good light, up to 300 ms), P80 with a hysteresis band sized to the remaining noise (open again
+  between 0.5 and 0.7), and a reliability read-out on the Face monitor (good / fair / noisy, with
+  "add light on your face"; "no blink for 30 s" if the reading looks stuck). Noise is the
+  frame-to-frame jitter on open-eye frames, not the spread, so slow real changes (droopy lids, a
+  light change) do not widen the band.
+* **Low-light helpers (opt-in).** *Face light* (drive screen button: off / low / medium / high)
+  raises the screen brightness to 0.6 / 0.8 / 1.0 and draws a warm ring round the screen, so the
+  screen lights the face. Use the lowest level that reads "good", and mind glare on the
+  windscreen. *Night camera* (Settings: Auto / On / Off): a slower face-tracking video format if
+  the iPhone offers one (longer exposure per frame) and HDR where supported; Auto turns it on in
+  the first 1.5 s if the camera is already exposing ≥ 90 % of each frame. Whether either helps
+  ARKit's eyelid estimate is **measured with the night-test log, not assumed**.
+* **Simulation of the adaptive logic** (synthetic ARKit-like signals, 20 runs × 4 closures of
+  2.5 s per condition, calibrated in good light; **not device data**):
+
+  | Condition (simulated) | 2.5 s closures found: simple | adaptive | false ≥ 1 s closures: simple | adaptive |
+  | :--- | :---: | :---: | :---: | :---: |
+  | Good light | 80/80 | 80/80 | 0 | 0 |
+  | Dim, noisy | 80/80 | 80/80 | 0 | 0 |
+  | Dim, range squeezed to 40 % | 0/80 | 80/80 | 0 | 0 |
+  | Dim, squeezed + noisy | 0/80 | 79/80 | 0 | 0 |
+  | Side light (one eye noisy) | 80/80 | 80/80 | 0 | 0 |
+  | One eye stuck open | 0/80 | 80/80 | 0 | 0 |
+  | 1.5 s dashboard glances, good light | 80/80 | 80/80 | 0 | 0 |
+  | 1.5 s glances, squeezed, glance = 78 % of a closure | 0/80 | 77/80 | 0 | 0 |
+  | the same without ARKit's gaze value | 0/80 | 77/80 | 0 | 71 |
+  | Squeezed, gaze reads "down" in every closure (worst case for the guard) | 0/80 | 80/80 | 0 | 0 |
+  | Street-light flicker (every 2 s) | 60/80 | 76/80 | 0 | 0 |
+  | Droopy lids (60 % closed, below P80) with blinks | 80/80 | 80/80 | 133 | 0 |
+
+  The simulation cannot tell how far ARKit really squeezes in dim light, how much eyeBlink rises
+  when looking down, or what eyeLookDown does when the eyes close. The night-test log records all
+  three; tune `TD_RANGE_MIN_SCALE`, `TD_LOOK_DOWN_*` from it.
 * `TD_PITCH_SIGN = −1` makes looking down negative, derived from ARKit's axes. Verify it on the
   device (nod and check the debug panel's pitch goes negative).
 
@@ -141,11 +194,25 @@ Never test while driving. Do it parked, engine off or as a passenger, with someo
    *Lights on* → *Dim* → *Cabin dark* (night, street light only) → *Pitch dark* (garage, lights off)
    → *Headlight glare* (a torch swept across the face). In each, do 10 deliberate blinks and one
    *Eyes closed test* of about 3 s, and count them yourself.
-4. Tap **Save night-test log**. The JSONL file is in Files › On My iPhone › Sajag. Each line is
-   `{t, tracked, eye, jaw, yaw, pitch, roll, ambient}` or a `{t, mark}` marker. Numbers only.
+4. Tap **Save night-test log**. The JSONL file is in Files › On My iPhone › Sajag. Numbers only.
+   Format v2 (11 Dec evening): a header `{info: "sajag-truedepth-log-v2", camera, nightCamera,
+   faceLight}`; per frame `t, tracked, eye, eyeL, eyeR, look, jaw, yaw, pitch, roll, ambient,
+   exp` (exposure ms), `grain` (ARKit image noise 0–1), and the eye logic's state: `v` (adaptive
+   value, 0 open … 1 closed), `c2` / `c1` (closed by adaptive / simple), `sig` (noise left), `wL`
+   (left-eye share), `win` (median frames), `oL`/`oR` (open levels), `kL`/`kR` (range scale),
+   `lk` (gaze-down rise), `ld` (glance guard on); markers `{t, mark, camera, faceLight}`.
 5. For each condition report: share of frames with `tracked: true`, ARKit `ambient` range, blinks
    detected vs counted, and whether the 3 s closure became a microsleep. Optionally note a lux
    reading from a light-meter app on a second phone.
+
+**Round 2 protocol (adaptive logic, face light, night camera).** Parked, same markers. Calibrate in
+the light you are about to test. In each light (*Dim*, *Cabin dark*), run it with Face light off,
+then low, then medium, and with Night camera Auto (default), then On, then Off. Each run: 10
+blinks, one 3 s *Eyes closed test*, and three 1–2 s looks down at the dashboard (eyes open). Note
+what the Face monitor's "Eye reading" line says. From the log: blinks found vs counted, was the
+3 s closure found by `c2` (adaptive) and by `c1` (simple), were any glances called closed, and
+the `grain` / `exp` / `tracked` numbers per setting. That tells us which setting to use at night,
+and gives real numbers to replace the simulated ones in §4.
 
 What the result means for the pitch: if tracking drops out in *Cabin dark* / *Pitch dark*, say so
 plainly; the honest fallback is the existing "I can't see your face" warning, plus a small infrared
@@ -205,6 +272,13 @@ Then fill in the results here (date, iPhone model, iOS version, numbers per cond
 * Swift code untested; `viewMatrix(for:)` orientation handling assumes the app stays portrait (it is
   locked to portrait in `Info.plist`).
 * `eyeBlinkLeft/Right` behaviour with glasses, sunglasses and different eye shapes is unknown.
+* The adaptive logic's floors (40 % / 50 % of the span), the glance guard's 0.2 gaze rise and
+  300 ms hold, and the noise settings are engineering guesses checked only in simulation. If ARKit
+  reported a downward gaze in every closure, very dim closures would need ≥ 50 % of the span to
+  count (still found in the simulation, but that depends on how deep the squeeze is).
+* Face light only helps when the screen faces the driver and can dazzle at night; night camera
+  mode may lower the frame rate to 30 fps. Neither is on by default (night camera Auto decides
+  from the measured exposure).
 * Cut-offs are per driver and not validated on recorded drives; replay mode does not record
   TrueDepth data yet (the night-test log is the first step towards that).
 * Hindi calibration prompts are drafts for a native speaker to check; Kannada falls back to English.

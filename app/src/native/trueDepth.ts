@@ -29,6 +29,9 @@ export interface TrueDepthBlendShapes {
   eyeWideRight: number;
   jawOpen: number;
   mouthClose: number;
+  /** Gaze down (0–1). ARKit's eyeBlink can rise when the eyes look down; logged to study it. */
+  eyeLookDownLeft?: number;
+  eyeLookDownRight?: number;
 }
 
 /** One `faceMetrics` event. */
@@ -45,6 +48,21 @@ export interface TrueDepthFrame {
   ambientIntensity: number | null;
   ambientColorTemperature: number | null;
   cameraTracking: string;
+  /** Camera exposure time of this frame, ms (ARCamera.exposureDuration). */
+  exposureMs?: number | null;
+  /** ARKit's estimate of image noise ("camera grain"), 0 = none … 1 = maximum. */
+  grain?: number | null;
+}
+
+/** Video format in use (startTracking / setCameraMode). */
+export interface TrueDepthCameraInfo {
+  fps: number;
+  width: number;
+  height: number;
+  /** HDR video allowed (iOS 16+ and a format that supports it). */
+  hdr: boolean;
+  /** Night camera mode requested (a slower format is used only if the iPhone offers one). */
+  lowLight: boolean;
 }
 
 export interface TrueDepthStatus {
@@ -54,8 +72,12 @@ export interface TrueDepthStatus {
 
 export interface SajagTrueDepthPlugin {
   checkSupport(): Promise<TrueDepthSupport>;
-  startTracking(options?: { maxRateHz?: number }): Promise<void>;
+  startTracking(options?: { maxRateHz?: number; lowLight?: boolean }): Promise<TrueDepthCameraInfo>;
   stopTracking(): Promise<void>;
+  /** Night camera mode on / off while tracking (re-runs the session with the other video format). */
+  setCameraMode(options: { lowLight: boolean }): Promise<TrueDepthCameraInfo>;
+  /** Screen brightness 0–1 for the face light; null restores the brightness from before. */
+  setFaceLight(options: { brightness: number | null }): Promise<void>;
   /** Writes a text file (the opt-in night-test log) to the app's Documents folder (Files app). */
   saveLog(options: { name: string; text: string }): Promise<{ path: string }>;
   addListener(event: 'faceMetrics', fn: (f: TrueDepthFrame) => void): Promise<PluginListenerHandle>;

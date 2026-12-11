@@ -3,9 +3,16 @@
 //  Sajag: iPhone TrueDepth (ARKit) face tracking for the web app.
 //
 //  What this sends to JavaScript: numbers only (ARKit blend-shape coefficients, the face pose
-//  relative to the camera, tracking flags and ARKit's ambient light estimate). It never sends,
-//  stores or uploads a camera image, a depth map or an infrared frame. ARKit does not expose the
-//  raw Face ID infrared video at all: what it gives apps is its own processed face estimate.
+//  relative to the camera, tracking flags, ARKit's ambient light estimate, the camera's exposure
+//  time and ARKit's image-noise level). It never sends, stores or uploads a camera image, a depth
+//  map or an infrared frame. ARKit does not expose the raw Face ID infrared video at all: what it
+//  gives apps is its own processed face estimate.
+//
+//  Low-light helpers (11 Dec evening), both opt-in from JS and neither a detection threshold:
+//  - night camera mode: a slower face-tracking video format if the iPhone offers one (each frame
+//    may then expose longer, so less sensor noise) and HDR video where supported (iOS 16+);
+//  - face light: sets the screen brightness so the screen lights the driver's face; the previous
+//    brightness is restored when it is turned off or tracking stops.
 //
 //  Low light: ARKit face tracking is NOT guaranteed to work in darkness. An Apple engineer on
 //  the developer forums states that ARFaceTrackingConfiguration "requires a certain amount of
@@ -32,6 +39,8 @@ public class SajagTrueDepthPlugin: CAPPlugin, CAPBridgedPlugin, ARSessionDelegat
         CAPPluginMethod(name: "startTracking", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "stopTracking", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "saveLog", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setCameraMode", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setFaceLight", returnType: CAPPluginReturnPromise),
     ]
 
     /// Blend shapes forwarded to JS. Only what the fatigue rules use, plus the squint/wide pair
@@ -45,6 +54,9 @@ public class SajagTrueDepthPlugin: CAPPlugin, CAPBridgedPlugin, ARSessionDelegat
         (.eyeWideRight, "eyeWideRight"),
         (.jawOpen, "jawOpen"),
         (.mouthClose, "mouthClose"),
+        // Gaze down: eyeBlink can rise when the eyes look down (logged to study it).
+        (.eyeLookDownLeft, "eyeLookDownLeft"),
+        (.eyeLookDownRight, "eyeLookDownRight"),
     ]
 
     /// All session state is touched only on this serial queue (ARKit delivers delegate calls here).
@@ -55,6 +67,8 @@ public class SajagTrueDepthPlugin: CAPPlugin, CAPBridgedPlugin, ARSessionDelegat
     private var seq: Int = 0
     private var orientation: UIInterfaceOrientation = .portrait
     private var orientationObserver: NSObjectProtocol?
+    /// Screen brightness before the face light changed it (main thread only).
+    private var savedBrightness: CGFloat?
 
     // MARK: - JS methods
 
@@ -66,13 +80,15 @@ public class SajagTrueDepthPlugin: CAPPlugin, CAPBridgedPlugin, ARSessionDelegat
         ])
     }
 
-    /// Options: { maxRateHz?: number } (1–60, default 60). Resolves once the session is running.
+    /// Options: { maxRateHz?: number (1–60, default 60), lowLight?: boolean (night camera mode) }.
+    /// Resolves with the video format in use once the session is running.
     @objc func startTracking(_ call: CAPPluginCall) {
         guard ARFaceTrackingConfiguration.isSupported else {
             call.reject("TrueDepth face tracking is not supported on this device", "UNSUPPORTED")
             return
         }
         let rate = min(60.0, max(1.0, call.getDouble("maxRateHz") ?? 60.0))
+        let lowLight = call.getBool("lowLight") ?? false
         AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
             guard let self = self else { return }
             guard granted else {
@@ -80,8 +96,8 @@ public class SajagTrueDepthPlugin: CAPPlugin, CAPBridgedPlugin, ARSessionDelegat
                 return
             }
             DispatchQueue.main.async {
-                self.startOnMain(rate: rate)
-                call.resolve()
+                let config = self.startOnMain(rate: rate, lowLight: lowLight)
+                call.resolve(Self.formatInfo(config, lowLight: lowLight))
             }
         }
     }
@@ -89,6 +105,32 @@ public class SajagTrueDepthPlugin: CAPPlugin, CAPBridgedPlugin, ARSessionDelegat
     @objc func stopTracking(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
             self.stopOnMain()
+            call.resolve()
+        }
+    }
+
+    /// Options: { lowLight: boolean }. Switches night camera mode while tracking runs (the session
+    /// keeps its face anchor; ARKit may pause for a moment while the camera restarts).
+    @objc func setCameraMode(_ call: CAPPluginCall) {
+        let lowLight = call.getBool("lowLight") ?? false
+        DispatchQueue.main.async {
+            let running: ARSession? = self.queue.sync { self.session }
+            guard let s = running else {
+                call.reject("Tracking is not running", "NOT_RUNNING")
+                return
+            }
+            let config = Self.makeConfiguration(lowLight: lowLight)
+            s.run(config, options: [])
+            call.resolve(Self.formatInfo(config, lowLight: lowLight))
+        }
+    }
+
+    /// Options: { brightness: number | null }. 0–1 sets the screen brightness (face light);
+    /// null puts back the brightness from before the face light was first turned on.
+    @objc func setFaceLight(_ call: CAPPluginCall) {
+        let value = call.getDouble("brightness")
+        DispatchQueue.main.async {
+            self.applyFaceLight(value)
             call.resolve()
         }
     }
@@ -119,12 +161,60 @@ public class SajagTrueDepthPlugin: CAPPlugin, CAPBridgedPlugin, ARSessionDelegat
 
     // MARK: - Session
 
-    private func startOnMain(rate: Double) {
-        stopOnMain()
+    /// Face-tracking configuration. Night camera mode picks a slower video format when the device
+    /// offers one (at 30 fps each frame may expose up to ~33 ms instead of ~17 ms) and allows HDR
+    /// video where supported. Whether that helps ARKit's eyelid estimate is measured with the
+    /// night-test log, not assumed.
+    private static func makeConfiguration(lowLight: Bool) -> ARFaceTrackingConfiguration {
         let config = ARFaceTrackingConfiguration()
         config.maximumNumberOfTrackedFaces = 1
         // Light estimation gives ambientIntensity per frame: the low-light study needs it.
         config.isLightEstimationEnabled = true
+        if lowLight {
+            let current = config.videoFormat.framesPerSecond
+            let slower = ARFaceTrackingConfiguration.supportedVideoFormats
+                .filter { $0.framesPerSecond >= 24 && $0.framesPerSecond < current }
+                .sorted { a, b in
+                    if a.framesPerSecond != b.framesPerSecond { return a.framesPerSecond > b.framesPerSecond }
+                    return a.imageResolution.width * a.imageResolution.height
+                        > b.imageResolution.width * b.imageResolution.height
+                }
+            if let format = slower.first { config.videoFormat = format }
+            if #available(iOS 16.0, *) {
+                if config.videoFormat.isVideoHDRSupported { config.videoHDRAllowed = true }
+            }
+        }
+        return config
+    }
+
+    private static func formatInfo(_ config: ARConfiguration, lowLight: Bool) -> [String: Any] {
+        var hdr = false
+        if #available(iOS 16.0, *) { hdr = config.videoHDRAllowed }
+        return [
+            "fps": config.videoFormat.framesPerSecond,
+            "width": Double(config.videoFormat.imageResolution.width),
+            "height": Double(config.videoFormat.imageResolution.height),
+            "hdr": hdr,
+            "lowLight": lowLight,
+        ]
+    }
+
+    /// Main thread only.
+    private func applyFaceLight(_ value: Double?) {
+        guard let screen = bridge?.viewController?.view.window?.windowScene?.screen else { return }
+        if let v = value {
+            if savedBrightness == nil { savedBrightness = screen.brightness }
+            screen.brightness = CGFloat(min(1.0, max(0.0, v)))
+        } else if let saved = savedBrightness {
+            screen.brightness = saved
+            savedBrightness = nil
+        }
+    }
+
+    @discardableResult
+    private func startOnMain(rate: Double, lowLight: Bool) -> ARFaceTrackingConfiguration {
+        stopOnMain()
+        let config = Self.makeConfiguration(lowLight: lowLight)
 
         let s = ARSession()
         s.delegate = self
@@ -146,6 +236,7 @@ public class SajagTrueDepthPlugin: CAPPlugin, CAPBridgedPlugin, ARSessionDelegat
         }
         UIApplication.shared.isIdleTimerDisabled = true
         s.run(config, options: [.resetTracking, .removeExistingAnchors])
+        return config
     }
 
     private func stopOnMain() {
@@ -159,6 +250,7 @@ public class SajagTrueDepthPlugin: CAPPlugin, CAPBridgedPlugin, ARSessionDelegat
             return old
         }
         s?.pause()
+        applyFaceLight(nil)
         UIApplication.shared.isIdleTimerDisabled = false
     }
 
@@ -190,6 +282,9 @@ public class SajagTrueDepthPlugin: CAPPlugin, CAPBridgedPlugin, ARSessionDelegat
             payload["ambientIntensity"] = NSNull()
             payload["ambientColorTemperature"] = NSNull()
         }
+        // Camera state for the low-light study and the night camera "auto" decision.
+        payload["exposureMs"] = frame.camera.exposureDuration * 1000.0
+        payload["grain"] = Double(frame.cameraGrainIntensity)
 
         let face = frame.anchors.compactMap { $0 as? ARFaceAnchor }.first
         if let face = face, face.isTracked {

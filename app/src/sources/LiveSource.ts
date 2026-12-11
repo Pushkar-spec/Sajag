@@ -42,6 +42,9 @@ export class LiveSource implements SignalSource {
   private simTimer: ReturnType<typeof setInterval> | null = null;
   private onMotion: ((e: DeviceMotionEvent) => void) | null = null;
   private lastFix: { lat: number; lon: number } | null = null;
+  private bus: SampleBus | null = null;
+  /** Parked demo speed now in force (can change during the trip from the drive screen). */
+  private simKmh: number | null;
   motionSeen = false;
   geoError: string | null = null;
 
@@ -49,10 +52,56 @@ export class LiveSource implements SignalSource {
     this.video = document.createElement('video');
     this.video.playsInline = true;
     this.video.muted = true;
+    this.simKmh = opts.simulatedSpeedKmh ?? null;
+  }
+
+  /** Current simulated speed (null = real GPS speed). */
+  get simulatedSpeedKmh(): number | null {
+    return this.simKmh;
+  }
+
+  /**
+   * Change the parked-demo speed during a trip (null = back to real GPS speed). The change is
+   * published at once so the engine sees it on the next tick.
+   */
+  setSimulatedSpeed(kmh: number | null) {
+    this.simKmh = kmh;
+    if (this.simTimer) clearInterval(this.simTimer);
+    this.simTimer = null;
+    if (kmh != null && this.bus && !this.stopped) {
+      this.publishSim();
+      this.simTimer = setInterval(() => this.publishSim(), 1000);
+    } else if (kmh == null && this.bus && !this.stopped) {
+      // Back to GPS: speed is unknown until the next real fix (not the last simulated value).
+      this.bus.publish({
+        kind: 'geo',
+        t: performance.now(),
+        lat: NaN,
+        lon: NaN,
+        speedKmh: null,
+        accuracyM: 5,
+        heading: null,
+      });
+    }
+  }
+
+  private publishSim() {
+    if (this.simKmh == null || !this.bus) return;
+    this.bus.publish({
+      kind: 'geo',
+      t: performance.now(),
+      lat: this.lastFix?.lat ?? NaN,
+      lon: this.lastFix?.lon ?? NaN,
+      speedKmh: this.simKmh,
+      accuracyM: 5,
+      heading: null,
+      simulated: true,
+    });
   }
 
   async start(bus: SampleBus): Promise<void> {
     this.stopped = false;
+    this.bus = bus;
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: {
@@ -103,12 +152,11 @@ export class LiveSource implements SignalSource {
     window.addEventListener('devicemotion', this.onMotion);
 
     // ---- GPS ----
-    const sim = this.opts.simulatedSpeedKmh;
     if ('geolocation' in navigator) {
       this.geoWatch = navigator.geolocation.watchPosition(
         (p) => {
           this.lastFix = { lat: p.coords.latitude, lon: p.coords.longitude };
-          if (sim != null) return; // simulated speed owns the speed channel
+          if (this.simKmh != null) return; // simulated speed owns the speed channel
           const g: GeoSample = {
             kind: 'geo',
             t: performance.now(),
@@ -126,20 +174,7 @@ export class LiveSource implements SignalSource {
         { enableHighAccuracy: true, maximumAge: 0, timeout: 15_000 },
       );
     }
-    if (sim != null) {
-      this.simTimer = setInterval(() => {
-        bus.publish({
-          kind: 'geo',
-          t: performance.now(),
-          lat: this.lastFix?.lat ?? NaN,
-          lon: this.lastFix?.lon ?? NaN,
-          speedKmh: sim,
-          accuracyM: 5,
-          heading: null,
-          simulated: true,
-        });
-      }, 1000);
-    }
+    if (this.simKmh != null) this.setSimulatedSpeed(this.simKmh);
   }
 
   stop() {

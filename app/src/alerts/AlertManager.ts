@@ -8,10 +8,10 @@ import { intelligenceConfig } from '../config/intelligence';
 import { promptText, type PromptKey } from '../config/i18n';
 import { uuid } from '../lib/math';
 import type { LadderAction } from './ladder';
-import { detectCapabilities } from './alertCapabilities';
+import type { WarningAction } from './warningModes';
 import { AlertDeliveryLog } from './alertHistory';
-import { conservativeDelivery, safeDelivery, type AlertPolicyOutput } from './alertPolicy';
-import type { AlertLevel, EventType, Language, RiskState } from '../types';
+import type { AlertPolicyOutput } from './alertPolicy';
+import type { EventType, Language, RiskState } from '../types';
 
 const DROWSY: EventType[] = ['microsleep', 'long_blink', 'yawn', 'head_nod'];
 const DISTRACTED: EventType[] = ['look_away', 'face_lost'];
@@ -134,34 +134,6 @@ export class AlertManager {
     return !!this.opts.adaptive?.enabled;
   }
 
-  /** Channels for a soft (L1-style) cue: the policy when adaptive delivery is on, else the existing beep + voice. */
-  private softDelivery(level: AlertLevel, promptKey: PromptKey, reasons: string[]): AlertPolicyOutput {
-    if (!this.adaptive) return conservativeDelivery(level, promptKey);
-    const out = safeDelivery({
-      riskLevel: level,
-      riskReasons: reasons,
-      language: this.opts.language,
-      capabilities: detectCapabilities(this.ctx),
-      preferences: {
-        l1VoiceEnabled: this.opts.adaptive?.l1Voice !== false,
-        l1HapticEnabled: !!this.opts.adaptive?.l1Haptic,
-      },
-      activeAlertId: this.log.activeAlertId,
-      policyVersion: intelligenceConfig.adaptiveAlerts.policyVersion,
-      promptKey,
-    });
-    if (out.failed) this.policyFallbacks += 1;
-    this.lastDelivery = out;
-    return out;
-  }
-
-  /** Plays a soft cue on the chosen channels. */
-  private deliverSoft(d: AlertPolicyOutput, key: PromptKey, force: boolean) {
-    if (d.channels.includes('beep')) this.beep();
-    if (d.channels.includes('vibration') && 'vibrate' in navigator) navigator.vibrate([200, 100, 200]);
-    if (d.channels.includes('voice')) this.say(key, force);
-  }
-
   setLanguage(lang: Language) {
     this.opts = { ...this.opts, language: lang };
   }
@@ -173,74 +145,55 @@ export class AlertManager {
     void this.ctx?.resume();
   }
 
-  handle(a: LadderAction, state: RiskState) {
+  /**
+   * Since 11 Dec the five warning modes (warningModes.ts) decide every sound: low = screen only,
+   * mid = 2 beeps, high = continuous siren + "Wake up!", SOS = countdown voice then the SOS
+   * hand-off, fatigue = one beep. Ladder actions now only feed the delivery log, plus the
+   * "I can't see your face" cue, which is a camera status and keeps its own beeps and voice.
+   */
+  handle(a: LadderAction | WarningAction, state: RiskState) {
+    const now = new Date();
     switch (a.kind) {
-      case 'raise':
-        if (a.level === 1 && state.reasons.includes('microsleep')) {
-          // Eyes shut ≥ 2 s but no siren allowed (parked): never only a soft beep or a muted voice.
-          this.wakeCue();
-          if (this.adaptive) this.log.raised(1, ['beep', 'voice'], 'l2_alarm', new Date());
-        } else if (a.level === 1) {
-          const key = l1PromptFor(state.reasons, state.fatigue, state.driving);
-          const d = this.softDelivery(1, key, state.reasons);
-          this.deliverSoft(d, key, false);
-          if (this.adaptive) this.log.raised(1, d.channels, key, new Date());
-        } else if (a.level >= 2) {
-          // L2+ is mandatory and never shaped by preferences (spec §7.4, D-09).
-          this.startAlarm();
-          if (a.level === 2) this.say('l2_alarm', true);
-          if (this.adaptive) {
-            const d = conservativeDelivery(
-              a.level,
-              a.level === 2 ? 'l2_alarm' : a.level === 3 ? 'l3_rest' : 'l4_countdown',
-            );
-            this.lastDelivery = d;
-            this.log.raised(a.level, d.channels, d.promptKey, new Date());
-          }
-        }
+      // ---- Five warning modes ----
+      case 'beeps':
+        this.beep(a.count === 2 ? 1000 : 880, 200, 0.4);
+        if (a.count === 2) setTimeout(() => this.beep(1000, 200, 0.4), 300);
+        if ('vibrate' in navigator) navigator.vibrate(a.count === 2 ? [150, 100, 150] : [200]);
+        if (this.adaptive) this.log.raised(a.count === 2 ? 2 : 1, ['visual', 'beep'], 'warning', now);
         break;
-      case 'remind': {
-        // A new risk event while already at L1 (e.g. parked: no siren): beep, and repeat the
-        // voice unless it was said in the last 60 s. Ongoing speeding is reminded once a minute
-        // by the engine, so that voice is always spoken. A microsleep always gets the wake cue.
-        if (state.reasons.includes('microsleep')) {
-          this.wakeCue();
-          break;
-        }
-        const key = l1PromptFor(state.reasons, state.fatigue, state.driving);
-        this.deliverSoft(this.softDelivery(1, key, state.reasons), key, key === 'l1_speeding');
+      case 'siren_start':
+        this.startAlarm();
+        this.say('l2_alarm', true);
+        if (this.adaptive) this.log.raised(3, ['visual', 'beep', 'voice', 'vibration'], 'l2_alarm', now);
         break;
-      }
-      case 'trend_warning': {
-        // Non-critical rest suggestion from the fatigue trend: L1-style delivery, never a siren.
-        const d = this.softDelivery(1, 'trend_rest', state.reasons);
-        this.deliverSoft(d, 'trend_rest', true);
+      case 'siren_stop':
+        this.stopAlarm();
+        if (this.adaptive) this.log.cleared(0, now);
         break;
-      }
+      case 'warn_countdown':
+        this.say('l4_countdown', true);
+        if (this.adaptive)
+          this.log.raised(4, ['visual', 'beep', 'voice', 'vibration', 'sos'], 'l4_countdown', now);
+        break;
+      case 'warn_sos':
+        this.opts.onSos(state);
+        break;
+      case 'warn':
+        break;
+      // ---- Ladder (records only) ----
       case 'face_missing':
         // Two low beeps, then the voice. Queued after any alert that is still being spoken.
         this.beep(660, 150);
         setTimeout(() => this.beep(660, 150), 220);
         this.say('face_missing', true, false);
         break;
-      case 'rest':
-        this.say('l3_rest', true);
-        break;
-      case 'countdown':
-        this.say('l4_countdown', true);
-        break;
-      case 'sos':
-        this.opts.onSos(state);
-        break;
-      case 'clear':
-        if (a.level < 2) this.stopAlarm();
-        if (this.adaptive) this.log.cleared(a.level, new Date());
-        break;
       case 'im_ok':
         this.stopAlarm();
-        if (this.adaptive) this.log.acknowledged(new Date());
+        if (this.adaptive) this.log.acknowledged(now);
         // After I'M OK the next alert must be heard in full, not muted by the 60 s voice limit.
         this.lastSpoken.clear();
+        break;
+      default:
         break;
     }
   }

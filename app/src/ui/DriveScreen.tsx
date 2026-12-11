@@ -11,7 +11,9 @@ import { NO_FACE_WARN_MOVING_MS } from '../config/thresholds';
 import type { Settings } from '../sync/db';
 import type { SignalSource } from '../sources/SampleBus';
 import type { ReplaySource } from '../sources/ReplaySource';
+import type { LiveSource } from '../sources/LiveSource';
 import type { TripSummary } from '../types';
+import type { WarningMode } from '../alerts/warningModes';
 import { resolveFlags } from '../config/intelligence';
 import { learning } from '../config/learning';
 import type { TripIntelligence } from '../intelligence/tripIntelligence';
@@ -19,24 +21,40 @@ import type { DriverChoice } from './Home';
 import { Gauge } from './Gauge';
 import { sendSos, syncNow } from '../sync/cloud';
 
-const LEVEL_UI = [
-  { label: 'Monitoring', bg: 'bg-slate-900', ring: '#22c55e' },
-  { label: 'Stay alert', bg: 'bg-amber-950', ring: '#f59e0b' },
-  { label: 'WAKE UP', bg: 'bg-red-700', ring: '#ef4444' },
-  { label: 'TAKE A BREAK', bg: 'bg-red-800', ring: '#ef4444' },
-  { label: 'SOS', bg: 'bg-red-900', ring: '#ef4444' },
-];
+/** Screen per warning mode (alerts/warningModes.ts): what the driver sees. */
+const MODE_UI: Record<WarningMode, { label: string; bg: string; ring: string }> = {
+  none: { label: 'Monitoring', bg: 'bg-slate-900', ring: '#22c55e' },
+  low: { label: 'Heads up', bg: 'bg-slate-900', ring: '#facc15' },
+  mid: { label: 'STAY ALERT', bg: 'bg-amber-900', ring: '#f59e0b' },
+  fatigue: { label: 'TAKE A BREAK', bg: 'bg-orange-950', ring: '#f97316' },
+  high: { label: 'WAKE UP', bg: 'bg-red-700', ring: '#ef4444' },
+  sos: { label: 'SOS', bg: 'bg-red-900', ring: '#ef4444' },
+};
+
+/** One line on screen for the cause of the current warning. */
+function warningText(mode: WarningMode, reason: string | null): string {
+  if (reason === 'eyes_closed') return mode === 'mid' ? 'Eyes closing: stay alert' : 'Eyes closed: wake up!';
+  if (reason === 'no_response') return 'No response: alerting your contacts';
+  if (reason === 'fatigue') return 'You seem tired: take a break soon';
+  if (reason === 'look_away') return 'Eyes on the road';
+  if (reason === 'speeding') return 'Speeding: slow down';
+  if (reason === 'risk') return 'Risk rising: stay alert';
+  return reason ? (EVENT_LABELS[reason] ?? reason) : '';
+}
 
 export function DriveScreen({
   source,
   settings,
   driver,
   onEnd,
+  onSettings,
 }: {
   source: SignalSource;
   settings: Settings;
   driver: DriverChoice;
   onEnd: (s: TripSummary | null, report?: unknown, intelligence?: TripIntelligence | null) => void;
+  /** Saves a settings change made on this screen (demo speed). */
+  onSettings?: (s: Settings) => void;
 }) {
   const [view, setView] = useState<SessionView | null>(null);
   const [now, setNow] = useState(performance.now());
@@ -138,8 +156,10 @@ export function DriveScreen({
   }
 
   const snap = view.snapshot;
-  const level = snap?.level ?? 0;
-  const ui = LEVEL_UI[level];
+  const warning = snap?.warning ?? null;
+  const mode: WarningMode = warning?.mode ?? 'none';
+  const ui = MODE_UI[mode];
+  const alarm = mode === 'high' || mode === 'sos';
   const countdown =
     snap?.countdownEndsAt != null ? Math.max(0, Math.ceil((snap.countdownEndsAt - snap.t) / 1000)) : null;
   const debug = settings.showDebug;
@@ -164,14 +184,16 @@ export function DriveScreen({
       {/* Top bar */}
       <div className="mx-auto flex w-full max-w-xl items-center justify-between gap-2 p-3 text-xs">
         <div className="flex items-center gap-2">
-          <span className="rounded bg-slate-700 px-2 py-1" title="Rules only: ML models not loaded yet">
-            {snap?.mode === 'full' ? 'AI mode' : 'Basic mode'}
-          </span>
+          <ModeTag view={view} />
           {source.kind === 'replay' && <span className="rounded bg-indigo-700 px-2 py-1">REPLAY</span>}
-          {settings.simulatedSpeedKmh != null && source.kind === 'live' && (
-            <span className="rounded bg-fuchsia-700 px-2 py-1">
-              SIMULATED {settings.simulatedSpeedKmh} km/h
-            </span>
+          {source.kind === 'live' && (
+            <DemoSpeed
+              value={(source as LiveSource).simulatedSpeedKmh}
+              onChange={(kmh) => {
+                (source as LiveSource).setSimulatedSpeed(kmh);
+                onSettings?.({ ...settings, simulatedSpeedKmh: kmh });
+              }}
+            />
           )}
           {view.recording && <span className="animate-pulse rounded bg-red-600 px-2 py-1">● REC</span>}
         </div>
@@ -212,6 +234,19 @@ export function DriveScreen({
               className="absolute -right-16 top-0 h-24 w-16 overflow-hidden rounded-lg bg-black opacity-80"
             />
           </div>
+          {mode !== 'none' && warning?.reason && (
+            <div
+              className={`w-full rounded-xl text-center font-semibold ${
+                mode === 'low'
+                  ? 'bg-yellow-400/20 px-3 py-1 text-sm text-yellow-100'
+                  : alarm
+                    ? 'bg-white px-4 py-3 text-2xl text-red-700'
+                    : 'bg-black/40 px-4 py-2 text-lg'
+              }`}
+            >
+              {warningText(mode, warning.reason)}
+            </div>
+          )}
           {(snap?.noFaceMs ?? 0) >= NO_FACE_WARN_MOVING_MS && (
             <div className="w-full rounded-xl bg-amber-500/90 px-4 py-2 text-center font-semibold text-slate-900">
               Can&apos;t see your face. Look at the road and check the camera.
@@ -302,7 +337,7 @@ export function DriveScreen({
       {/* I'M OK: ≥ 25% of screen height, always reachable */}
       <button
         className={`mx-3 rounded-3xl text-4xl font-black tracking-wide sm:mx-auto sm:w-full sm:max-w-xl ${
-          level >= 2 ? 'bg-white text-red-700' : 'bg-emerald-500 text-slate-900'
+          alarm ? 'bg-white text-red-700' : 'bg-emerald-500 text-slate-900'
         }`}
         style={{ minHeight: '26vh' }}
         onClick={() => session.current?.imOk()}
@@ -498,5 +533,51 @@ function DriverChip({
         </div>
       )}
     </div>
+  );
+}
+
+/** Parked-demo speed, changeable during the trip (replaces GPS speed; "GPS" = real speed). */
+function DemoSpeed({ value, onChange }: { value: number | null; onChange: (kmh: number | null) => void }) {
+  return (
+    <label
+      className={`flex items-center gap-1 rounded px-2 py-1 ${value != null ? 'bg-fuchsia-700' : 'bg-slate-700'}`}
+      title="Demo only: replaces GPS speed. Use GPS for real drives."
+    >
+      <span>{value != null ? 'SIMULATED' : 'Speed'}</span>
+      <select
+        aria-label="Demo speed"
+        className="rounded bg-black/30 px-1"
+        value={value ?? ''}
+        onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))}
+      >
+        <option value="">GPS</option>
+        <option value="0">0 km/h</option>
+        <option value="30">30 km/h</option>
+        <option value="50">50 km/h</option>
+        <option value="80">80 km/h</option>
+      </select>
+    </label>
+  );
+}
+
+/**
+ * What is judging the driver right now. Driver learning (baseline, trend, context, adaptive
+ * alerts, face recognition) is always on; the AI eye check joins when its model is ready by the
+ * end of calibration and accepted the driver's open eyes.
+ */
+function ModeTag({ view }: { view: SessionView }) {
+  const m = view.eyeModel;
+  const aiOn = m.status === 'ready' && m.threshold != null;
+  const loading = m.status === 'loading' && view.phase !== 'driving';
+  const label = aiOn ? 'AI mode' : loading ? 'AI loading…' : 'Basic mode';
+  const title = aiOn
+    ? 'Face rules + AI eye check + personal learning'
+    : loading
+      ? 'Loading the AI eye check'
+      : 'Face rules + personal learning (AI eye check not used this trip)';
+  return (
+    <span className={`rounded px-2 py-1 ${aiOn ? 'bg-emerald-700' : 'bg-slate-700'}`} title={title}>
+      {label}
+    </span>
   );
 }

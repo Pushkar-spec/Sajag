@@ -34,6 +34,7 @@ import {
 } from '../pipeline/motion/events';
 import { createSpeedingState, stepSpeeding, type SpeedingState } from '../pipeline/speed/speeding';
 import { AlertLadder, type LadderAction, type OverrideKind } from '../alerts/ladder';
+import { WarningModes, type WarningAction, type WarningView } from '../alerts/warningModes';
 import {
   Agreement,
   DrivingScore,
@@ -81,7 +82,8 @@ export interface EngineDeps {
    */
   intelligence?: IntelligenceDeps;
   onEvent?: (e: RiskEvent) => void;
-  onAction?: (a: LadderAction, state: RiskState) => void;
+  /** Ladder actions (records, face-missing cue) and the five warning modes' actions (sound). */
+  onAction?: (a: LadderAction | WarningAction, state: RiskState) => void;
   onForwardLearned?: (forwardPhone: [number, number, number]) => void;
   newId?: () => string;
 }
@@ -104,6 +106,8 @@ export interface EngineSnapshot extends RiskState {
   noFaceMs: number;
   /** Advanced intelligence diagnostics (null when every flag is off). */
   intelligence: IntelligenceSnapshot | null;
+  /** What the driver is shown right now (five warning modes). */
+  warning: WarningView;
 }
 
 const ALERT_TYPES = new Set<EventType>(['alert_raised', 'alert_cleared', 'im_ok', 'rest_suggested', 'sos']);
@@ -117,7 +121,13 @@ export class Engine {
   private speeding: SpeedingState = createSpeedingState();
   private driving = new DrivingScore();
   private agreement = new Agreement();
-  readonly ladder = new AlertLadder();
+  /** Scores and records levels; the SOS path belongs to the warning modes. */
+  readonly ladder = new AlertLadder({ sos: false });
+  readonly warnings = new WarningModes();
+  /** Detector events that started since the last tick (warning modes). */
+  private newTypes: EventType[] = [];
+  /** Eyes seen open (face visible, no closure) since this time. */
+  private openSinceT: number | null = null;
   private events = new Map<string, RiskEvent>();
   private recent: { t: number; type: EventType }[] = [];
   private newId: () => string;
@@ -192,6 +202,8 @@ export class Engine {
       this.intel?.onDetectorEvent(e, isNew);
     }
     this.intel?.onFace(f, this.face);
+    if (f.faceFound && !this.face.closure) this.openSinceT ??= f.t;
+    else this.openSinceT = null;
     this.stepNoFace(f);
     this.tick(true);
   }
@@ -305,6 +317,8 @@ export class Engine {
     this.speedingCueT = t;
     const actions = this.ladder.imOk(t);
     this.applyActions(actions);
+    const closureMs = this.face.closure ? t - this.face.closure.start : 0;
+    this.applyWarnings(this.warnings.imOk(t, closureMs));
     this.state = this.computeState(t);
   }
 
@@ -435,6 +449,20 @@ export class Engine {
     this.maxRisk = Math.max(this.maxRisk, st.risk);
     this.state = { ...st, level: this.ladder.level };
     this.applyActions(actions);
+    const sp = this.speedKmh ?? 0;
+    const warn = this.warnings.step({
+      t,
+      closureMs: this.face.closure ? t - this.face.closure.start : 0,
+      openMs: this.openSinceT != null ? t - this.openSinceT : 0,
+      newEvents: this.newTypes,
+      lookAwayAtSpeed:
+        distractionMs(this.face, t) >= T.OVERRIDE_LOOK_AWAY_MS && sp > T.OVERRIDE_LOOK_AWAY_MIN_KMH,
+      ladder: actions,
+      ladderLevel: this.ladder.level,
+      parked: this.speedKmh != null && this.speedKmh < T.PARKED_SPEED_KMH,
+    });
+    this.newTypes = [];
+    this.applyWarnings(warn);
     this.lastAgree = agree;
     this.recordEval(t, st);
   }
@@ -529,8 +557,28 @@ export class Engine {
     }
   }
 
+  private applyWarnings(actions: WarningAction[]) {
+    for (const a of actions) {
+      if (a.kind === 'warn_sos')
+        this.record(
+          {
+            t: this.t,
+            durationMs: 0,
+            peakValue: null,
+            final: true,
+            id: this.newId(),
+            type: 'sos',
+            severity: 1,
+          },
+          4,
+        );
+      this.deps.onAction?.(a, { ...this.state });
+    }
+  }
+
   private record(e: DetectorEvent, level: AlertLevel = this.ladder.level) {
     const prev = this.events.get(e.id);
+    if (!prev && !ALERT_TYPES.has(e.type)) this.newTypes.push(e.type);
     if (!ALERT_TYPES.has(e.type)) this.noteEvidence(e, !prev);
     const ev: RiskEvent = {
       id: e.id,
@@ -577,8 +625,8 @@ export class Engine {
       limitAdvisory: this.limit?.advisory ?? true,
       perclos: perclos(this.face),
       agree: this.lastAgree,
-      countdownEndsAt: this.ladder.countdownEndsAt,
-      sosSent: this.ladder.sosSent,
+      countdownEndsAt: this.warnings.countdownEndsAt,
+      sosSent: this.warnings.sosSent,
       face: this.lastFace,
       vehicle: this.motion.last,
       forwardLearned: this.axis.forwardLearned,
@@ -586,6 +634,7 @@ export class Engine {
       position: { lat: this.lat, lon: this.lon },
       noFaceMs: this.noFaceMs(),
       intelligence: this.intel?.snapshot() ?? null,
+      warning: this.warnings.view(),
     };
   }
 

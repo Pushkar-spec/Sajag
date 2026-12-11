@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { addFrame, createCalibrationBuffer, finishCalibration } from '../calibration/calibrator';
 import type { LadderAction } from '../alerts/ladder';
+import type { WarningAction } from '../alerts/warningModes';
 import type { FaceFeatures } from '../types';
 import { Engine } from './Engine';
 
@@ -21,12 +22,12 @@ const frame = (t: number, ear: number): FaceFeatures => ({
 });
 
 /** 90 s trip at `speed` with a normal blink every 4 s (one at t = 0) and optional closures. */
-function trip(speed: number | null, closures: [number, number][]): LadderAction[] {
+function trip(speed: number | null, closures: [number, number][]): (LadderAction | WarningAction)[] {
   const b = createCalibrationBuffer();
   for (let t = 0; t <= 10_000; t += 66) addFrame(b, frame(t, 0.3));
   const c = finishCalibration(b);
   if (!c.ok) throw new Error('calibration failed');
-  const actions: LadderAction[] = [];
+  const actions: (LadderAction | WarningAction)[] = [];
   const e = new Engine({
     profile: c.profile,
     wallClock: (t) => new Date(Date.UTC(2026, 11, 11, 6) + t),
@@ -41,7 +42,9 @@ function trip(speed: number | null, closures: [number, number][]): LadderAction[
   }
   return actions;
 }
-const raises = (a: LadderAction[]) => a.filter((x) => x.kind === 'raise');
+const raises = (a: (LadderAction | WarningAction)[]) => a.filter((x) => x.kind === 'raise');
+const sounds = (a: (LadderAction | WarningAction)[]) =>
+  a.filter((x) => ['beeps', 'siren_start', 'siren_stop', 'warn_countdown', 'warn_sos'].includes(x.kind));
 
 describe('phone test 11 Dec', () => {
   it('a blink in the first frames does not raise a cue', () => {
@@ -56,9 +59,16 @@ describe('phone test 11 Dec', () => {
     expect(raises(trip(null, [[60_000, 3500]]))[0]).toMatchObject({ level: 2, reason: 'microsleep' });
   });
 
-  it('parked keeps the no-siren rule (L1, which plays the wake cue)', () => {
-    const r = raises(trip(0, [[60_000, 3500]]));
+  it('parked: the ladder stays at L1 (no SOS path), the 3.5 s closure still sounds the siren', () => {
+    const a = trip(0, [[60_000, 3500]]);
+    const r = raises(a);
     expect(r).toHaveLength(1);
     expect(r[0]).toMatchObject({ level: 1 });
+    expect(sounds(a).map((x) => x.kind)).toEqual(['beeps', 'siren_start', 'siren_stop']);
+  });
+
+  it('five warning modes: 3.5 s closure at speed = 2 beeps at 1 s, siren at 3 s, stops when eyes open', () => {
+    const a = sounds(trip(50, [[60_000, 3500]]));
+    expect(a.map((x) => x.kind)).toEqual(['beeps', 'siren_start', 'siren_stop']);
   });
 });

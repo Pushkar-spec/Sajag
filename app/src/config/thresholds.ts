@@ -223,6 +223,25 @@ export const NO_FACE_REARM_MS = 1000;
 export const PARKED_SPEED_KMH = 5;
 export const PARKED_HOLD_MS = 30_000;
 
+// ---------- Five warning modes (Patil, 11 Dec 2026; alerts/warningModes.ts) ----------
+// The ladder above still scores and records levels; these modes decide what the driver sees
+// and hears. Product decisions, not validated thresholds.
+/** Mid warning (screen + 2 beeps): eyes closed this long (microsleep starts, Patil: 1–3 s). */
+export const WARN_MID_CLOSED_MS = 1000;
+/** High warning (screen + continuous siren): eyes closed this long ("long sleep"). */
+export const WARN_HIGH_CLOSED_MS = 3000;
+/** High warning with no response this long (eyes still shut, no I'M OK) starts the SOS countdown. */
+export const WARN_SOS_AFTER_HIGH_MS = 15_000;
+/** Eyes seen open this long (after the closure has ended) stops a high warning or SOS. */
+export const WARN_CLEAR_OPEN_MS = 700;
+/** How long a low / mid warning stays on screen. */
+export const WARN_SHOW_MS = 5000;
+/** How long a driving-fatigue warning stays on screen, and the gap before its beep repeats. */
+export const WARN_FATIGUE_SHOW_MS = 10_000;
+export const WARN_FATIGUE_REPEAT_MS = 60_000;
+/** Two mid warnings closer than this share one double beep. */
+export const WARN_MID_MIN_GAP_MS = 1500;
+
 // ---------- Engine / performance ----------
 export const FUSION_TICK_MS = 100;
 export const LOW_FPS = 10;

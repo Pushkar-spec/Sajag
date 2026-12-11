@@ -228,6 +228,27 @@ stateDiagram-v2
 
 ---
 
+### 7a. Five warning modes (11 Dec 2026, Patil): what the driver sees and hears
+
+Since 11 Dec the ladder above still computes and records levels (scores, events, dashboard), but
+**`app/src/alerts/warningModes.ts` decides every sound and the SOS path** (the ladder runs with
+its own L4 routes switched off). Settings are in `thresholds.ts` (`WARN_*`); they are product
+decisions, not validated thresholds.
+
+| Mode | When | Screen and sound |
+| :--- | :--- | :--- |
+| Low | yawn, speeding, sharp turn, swerve, short look-away, face lost, a first L1 risk rise | small banner, **no sound** |
+| Mid | eyes closed 1–3 s, head nod, rapid acceleration, harsh braking, looking away ≥ 4 s at speed | banner + **2 beeps** |
+| High | eyes closed ≥ 3 s ("long sleep") | red screen + **continuous siren** + "Wake up!" |
+| SOS | high with no response for 15 s (eyes still shut or face out of view) | 10 s countdown, then SOS |
+| Driving fatigue | ladder ≥ L2 from fatigue / agreement, sustained risk, severe PERCLOS, long drive, fatigue trend | banner + **1 beep** (repeated at most once a minute), never a siren or an SOS |
+
+High and SOS stop, and the screen returns to normal, as soon as the eyes are seen open again
+(0.3 s reopen + 0.7 s) or I'M OK is pressed. A face out of view is not "open". Parked (known speed
+below 5 km/h) the siren still sounds but no SOS is sent. The "I can't see your face" cue is a
+camera status and keeps its own beeps and voice. Removed with this change: SOS after three alarms
+in 5 minutes, after a second microsleep in 10 minutes, and voice prompts on L1.
+
 ## 8. Voice Prompts (`app/public/audio/{en,hi,kn}/`)
 
 Pre-recorded clips, one file per key per language. Kannada and Hindi clips are recorded by native speakers on the team or friends; text below is the source script.

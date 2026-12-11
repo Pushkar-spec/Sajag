@@ -215,12 +215,13 @@ export class DriveSession {
   private refine = new RefineWindow();
   private watch = new DriverWatch();
   private checkClock = new DriverCheckClock();
+  /** Face codes of the checks that said "a different person" (confirmations of a switch). */
+  private newFaceCodes: number[][] = [];
+  private newFaceSince: number | null = null;
   private checking = false;
   /** Recent frontal face proportions and frames (background check and calibration). */
   private recentShapes: number[][] = [];
   private recentFrames: FaceFeatures[] = [];
-  /** The driver changed during this trip: its driving statistics are not learned (mixed). */
-  private switched = false;
   /** A new driver took over but no background calibration was possible yet. */
   private needsCal = false;
   private lastLumaT = -Infinity;
@@ -554,6 +555,11 @@ export class DriveSession {
     };
     const others = this.profiles.filter((p) => p.profileId !== this.baseline?.profileId);
     const different = isDifferentDriver(ref, now, others);
+    if (different === true && now.code) this.newFaceCodes.push(now.code);
+    else if (different === false) this.newFaceCodes = [];
+    // When the new face was first seen: the new driver's calibration may only use later frames.
+    if (different === true) this.newFaceSince ??= this.recentFrames.at(-1)?.t ?? null;
+    else if (different === false) this.newFaceSince = null;
     if (different === false) {
       this.checkClock.settle();
       // Same person: keep their face code and proportions up to date for this trip.
@@ -562,8 +568,12 @@ export class DriveSession {
     }
     if (this.needsCal) this.calibrateInBackground();
     const checkDistance = ref.code && now.code ? faceIdDistance(ref.code, now.code) : null;
-    if (this.watch.step(different)) void this.switchDriver(now);
-    else if (this.view.driver) this.update({ driver: { ...this.view.driver, checkDistance } });
+    if (this.watch.step(different)) {
+      // The new face as the mean of the checks that confirmed it (one code alone is noisier).
+      const code = meanCode(this.newFaceCodes) ?? now.code;
+      this.newFaceCodes = [];
+      void this.switchDriver({ code, signature: now.signature });
+    } else if (this.view.driver) this.update({ driver: { ...this.view.driver, checkDistance } });
   }
 
   /** Calibration from the last 10 s of frames (car may be moving; the mount stays as it was). */
@@ -582,23 +592,23 @@ export class DriveSession {
    */
   private async switchDriver(now: FaceIdentity) {
     const old = this.baseline;
-    if (old) {
-      const next = this.withIdentity(old);
-      this.profiles = this.profiles.map((p) => (p.profileId === next.profileId ? next : p));
-      await saveBaseline(next).catch(() => undefined);
-    }
-    this.switched = true;
-    const r = recogniseDriver(
-      now,
-      this.profiles.filter((p) => p.profileId !== old?.profileId),
-    );
+    // The outgoing driver's face data and calibration, taken before any trip state changes.
+    let outgoing = old ? this.withIdentity(old) : null;
+    // Frames from before the new face was first seen belong to the previous driver.
+    const since = this.newFaceSince;
+    if (since != null) this.recentFrames = this.recentFrames.filter((f) => f.t >= since);
+    this.newFaceSince = null;
+    const r = this.returningDriver(now, old);
     let p = r?.profile ?? null;
     if (!p) {
       p = createProfile(`Driver ${this.profiles.length + 1}`, uuid(), new Date());
       this.profiles.push(p);
     }
+    // Ends the outgoing driver's part of the trip (their own driving statistics) and starts the
+    // new driver's from zero; must run before the new calibration restarts the sample collector.
+    const learning = this.engine?.switchDriver(p) ?? null;
+    if (outgoing && learning) outgoing = mergeTrip(outgoing, learning);
     this.baseline = p;
-    this.engine?.setBaseline(p);
     this.tripCode = now.code ? { version: 1, v: now.code, n: 1 } : undefined;
     this.tripSignature = now.signature;
     this.freshCal = null;
@@ -615,6 +625,41 @@ export class DriveSession {
       this.applyCalibration(today);
     }
     this.update({ driver: this.driverView(r ? 'recognised' : 'new', r?.distance ?? null, r?.by ?? null) });
+    // Store both drivers now: the outgoing one with this trip's part, the new one so a crash or a
+    // closed tab cannot lose them. The in-memory list is updated first, so a quick switch back
+    // finds the outgoing driver's newest face code and calibration.
+    // A new driver is stored with their face code at once, so they are recognised next time
+    // even if this trip never ends normally.
+    const fresh = r ? null : this.withIdentity(p);
+    if (outgoing) this.replaceProfile(outgoing);
+    if (fresh) this.replaceProfile(fresh);
+    await Promise.all([outgoing ? saveBaseline(outgoing) : null, fresh ? saveBaseline(fresh) : null]).catch(
+      () => undefined,
+    );
+  }
+
+  /**
+   * Which stored driver just took over, if any. Normal recognition first; failing that, the
+   * nearest stored driver within the "different person" distance: we already know it is not the
+   * current driver, and a mid-trip face code is noisier than the calibration's, so a returning
+   * driver must not end up as a duplicate "Driver N".
+   */
+  private returningDriver(now: FaceIdentity, current: PersonalBaselineProfile | null) {
+    const pool = this.profiles.filter((p) => p.profileId !== current?.profileId);
+    const r = recogniseDriver(now, pool);
+    if (r || !now.code) return r;
+    const ranked = pool
+      .filter((p) => p.faceDescriptor)
+      .map((p) => ({ profile: p, distance: faceIdDistance(now.code!, p.faceDescriptor!.v) }))
+      .sort((a, b) => a.distance - b.distance);
+    const [best, second] = ranked;
+    if (!best || best.distance > T.FACE_ID_SWITCH_DIST) return null;
+    if (second && second.distance - best.distance < T.FACE_ID_AMBIGUOUS_GAP) return null;
+    return { ...best, by: 'face' as const, sure: false };
+  }
+
+  private replaceProfile(p: PersonalBaselineProfile) {
+    this.profiles = this.profiles.map((x) => (x.profileId === p.profileId ? p : x));
   }
 
   private calibrateInBackground() {
@@ -887,8 +932,9 @@ export class DriveSession {
     }
     if (this.baseline && !this.replay) {
       let next = this.baseline;
-      // A trip shared by two drivers is not folded into either one's driving statistics.
-      if (learning && record.baseline && !this.switched) {
+      // After a driver change this is only the last driver's part of the trip; each earlier
+      // driver's part was learned into their own profile when they handed over.
+      if (learning && record.baseline) {
         next = mergeTrip(next, learning);
         record.baseline.statusAfter = next.status;
       }
@@ -896,6 +942,7 @@ export class DriveSession {
       next = this.withIdentity(next);
       await saveBaseline(next);
       this.baseline = next;
+      this.replaceProfile(next);
     }
     if (!this.replay) await putTripIntelligence(record);
     return record;

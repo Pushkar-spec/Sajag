@@ -53,6 +53,9 @@ export interface IntelligenceSnapshot {
   errors: Record<string, number>;
 }
 
+/** A driver's part of a shared trip shorter than this is not learned (too little driving). */
+export const MIN_SEGMENT_MS = 2 * 60_000;
+
 export class IntelligenceHub {
   readonly flags: SajagFeatureFlags;
   readonly errors: Record<string, number> = {};
@@ -73,10 +76,13 @@ export class IntelligenceHub {
   };
   private prompts = 0;
   private startT: number | null = null;
+  /** Driving time and trip time when the current driver took over (0 / trip start). */
+  private segmentStartMs = 0;
+  private segmentStartT: number | null = null;
 
   constructor(
     private deps: IntelligenceDeps,
-    private readonly calibration: CalibrationProfile,
+    private calibration: CalibrationProfile,
     private readonly replay: boolean,
     private readonly wallClock: (t: number) => Date,
   ) {
@@ -93,6 +99,44 @@ export class IntelligenceHub {
     this.deps = { ...this.deps, baseline, driverConfirmed: baseline != null };
     if (this.flags.personalizedBaseline && baseline && !this.collector && !this.replay)
       this.collector = new TripCollector(this.calibration);
+  }
+
+  /**
+   * Another person took over during the trip (background face check). Ends the outgoing driver's
+   * part of the trip and returns what may be learned from it (null: nothing, or under
+   * MIN_SEGMENT_MS at the wheel), then starts collecting for the new driver from zero. The fatigue
+   * trend also restarts: the new driver's tiredness is their own.
+   */
+  switchDriver(
+    baseline: PersonalBaselineProfile | null,
+    drivingMs: number,
+    endT: number,
+    tripStartT: number,
+  ): TripLearning | null {
+    const segT = endT - (this.segmentStartT ?? tripStartT);
+    const segMs = drivingMs - this.segmentStartMs;
+    const out = segT >= MIN_SEGMENT_MS ? (this.learn(segMs, this.wallClock(endT))?.l ?? null) : null;
+    this.deps = { ...this.deps, baseline, driverConfirmed: baseline != null };
+    this.collector =
+      this.flags.personalizedBaseline && baseline && !this.replay
+        ? new TripCollector(this.calibration)
+        : null;
+    this.segmentStartMs = drivingMs;
+    this.segmentStartT = endT;
+    if (this.flags.fatigueTrendPrediction) {
+      this.trend = new FatigueTrendEngine();
+      this.lastTrendT = null;
+    }
+    return this.replay ? null : out;
+  }
+
+  /**
+   * The calibration in use changed. For a new driver (other pose and eyes) the samples collected
+   * so far for them start again with their own calibration.
+   */
+  setCalibration(c: CalibrationProfile, newDriver: boolean) {
+    this.calibration = c;
+    if (newDriver && this.collector) this.collector = new TripCollector(c);
   }
 
   /** Runs f; on error switches the capability off for this trip and returns the fallback. */
@@ -296,6 +340,35 @@ export class IntelligenceHub {
     return this.trend?.transitions ?? [];
   }
 
+  /** The current driver's samples since they took over, compared with their profile. */
+  private learn(drivingMs: number, now: Date) {
+    const b = this.deps.baseline;
+    if (!this.flags.personalizedBaseline || !b || !this.collector) return null;
+    return this.guard(
+      'personalizedBaseline',
+      () => {
+        const samples = this.collector!.finish(drivingMs);
+        const gate = tripGate({
+          optedIn: b.status !== 'disabled',
+          driverConfirmed: this.deps.driverConfirmed,
+          replay: this.replay,
+          calibrationQuality: this.calibration.quality,
+          remountDetected: this.collector!.remountDetected,
+        });
+        const devs: PersonalDeviation[] = deviations(b, samples, now);
+        const l: TripLearning = {
+          eligible: gate.ok,
+          excludedReason: gate.ok ? undefined : gate.reason,
+          samples,
+          mountGravity: this.calibration.gravityPhone,
+          now,
+        };
+        return { gate, devs, l };
+      },
+      null,
+    );
+  }
+
   /**
    * Trip end: the trip's comparison with the baseline (against the profile as it was BEFORE
    * this trip) and what may be learned from it. The caller merges and saves the profile.
@@ -309,41 +382,17 @@ export class IntelligenceHub {
     const b = this.deps.baseline;
     let baseline: TripIntelligence['baseline'] = null;
     let learning: TripLearning | null = null;
-    if (this.flags.personalizedBaseline && b && this.collector) {
-      const res = this.guard(
-        'personalizedBaseline',
-        () => {
-          const samples = this.collector!.finish(drivingMs);
-          const gate = tripGate({
-            optedIn: b.status !== 'disabled',
-            driverConfirmed: this.deps.driverConfirmed,
-            replay: this.replay,
-            calibrationQuality: this.calibration.quality,
-            remountDetected: this.collector!.remountDetected,
-          });
-          const devs: PersonalDeviation[] = deviations(b, samples, now);
-          const l: TripLearning = {
-            eligible: gate.ok,
-            excludedReason: gate.ok ? undefined : gate.reason,
-            samples,
-            mountGravity: this.calibration.gravityPhone,
-            now,
-          };
-          return { gate, devs, l };
-        },
-        null,
-      );
-      if (res) {
-        learning = this.replay ? null : res.l; // a replay never touches a real profile
-        baseline = {
-          statusBefore: computeStatus(b, now),
-          statusAfter: null,
-          learnedFromTrip: res.gate.ok && !this.replay,
-          excludedReason: res.gate.ok ? null : res.gate.reason,
-          deviations: res.devs,
-          rejectedSamples: { ...this.collector?.rejected },
-        };
-      }
+    const res = this.learn(drivingMs - this.segmentStartMs, now);
+    if (res && b) {
+      learning = this.replay ? null : res.l; // a replay never touches a real profile
+      baseline = {
+        statusBefore: computeStatus(b, now),
+        statusAfter: null,
+        learnedFromTrip: res.gate.ok && !this.replay,
+        excludedReason: res.gate.ok ? null : res.gate.reason,
+        deviations: res.devs,
+        rejectedSamples: { ...this.collector?.rejected },
+      };
     }
     const trend: TripIntelligence['trend'] = this.trend
       ? {

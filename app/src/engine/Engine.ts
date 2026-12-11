@@ -315,6 +315,15 @@ export class Engine {
           }
         : {}),
     };
+    this.intel?.setCalibration(this.deps.profile, !!opts.newDriver);
+  }
+
+  /**
+   * Another person took over mid-trip: ends the previous driver's part of the trip and returns
+   * what may be learned from it for their profile (see IntelligenceHub.switchDriver).
+   */
+  switchDriver(baseline: PersonalBaselineProfile | null): TripLearning | null {
+    return this.intel?.switchDriver(baseline, this.drivingMs, this.t, this.startT ?? this.t) ?? null;
   }
 
   /** Driver corrected during the trip (see IntelligenceHub.setBaseline). */

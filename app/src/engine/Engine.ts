@@ -8,6 +8,8 @@
  * injected sink, and alert actions go to an injected handler (the Alert Manager).
  */
 import * as T from '../config/thresholds';
+import { intelligenceConfig } from '../config/intelligence';
+import { LiveNorms, type LiveNormsView } from '../personalization/liveNorms';
 import { haversineM, roundCoord, uuid } from '../lib/math';
 import {
   createFaceState,
@@ -111,6 +113,8 @@ export interface EngineSnapshot extends RiskState {
   intelligence: IntelligenceSnapshot | null;
   /** What the driver is shown right now (five warning modes). */
   warning: WarningView;
+  /** Live blink rate / length vs this driver's normal, and the last sudden change. */
+  personal: LiveNormsView;
 }
 
 const ALERT_TYPES = new Set<EventType>(['alert_raised', 'alert_cleared', 'im_ok', 'rest_suggested', 'sos']);
@@ -181,6 +185,22 @@ export class Engine {
       deps.intelligence && flags && Object.values(flags).some(Boolean)
         ? new IntelligenceHub(deps.intelligence, deps.profile, !!deps.replay, deps.wallClock)
         : null;
+    this.norms = new LiveNorms(deps.intelligence?.baseline ?? null);
+  }
+
+  /** Live blink rate / length vs this driver's normal (personalization/liveNorms.ts). */
+  private norms: LiveNorms;
+  private normBlinkId: string | null = null;
+
+  private stepNorms(f: FaceFeatures) {
+    this.norms.onFrame(f.t, f.faceFound);
+    const c = this.face.lastClosureEnded;
+    if (c && c.id !== this.normBlinkId) {
+      this.normBlinkId = c.id;
+      const ms = c.end - c.start;
+      if (ms >= intelligenceConfig.personalization.minBlinkMs && ms < T.LONG_BLINK_MS)
+        this.norms.onBlink(c.end, ms);
+    }
   }
 
   // ------------------------------------------------------------------ inputs
@@ -205,6 +225,7 @@ export class Engine {
       this.intel?.onDetectorEvent(e, isNew);
     }
     this.intel?.onFace(f, this.face);
+    this.stepNorms(f);
     if (f.faceFound && !this.face.closure) this.openSinceT ??= f.t;
     else this.openSinceT = null;
     this.stepNoFace(f);
@@ -326,11 +347,13 @@ export class Engine {
    * what may be learned from it for their profile (see IntelligenceHub.switchDriver).
    */
   switchDriver(baseline: PersonalBaselineProfile | null): TripLearning | null {
+    this.norms = new LiveNorms(baseline);
     return this.intel?.switchDriver(baseline, this.drivingMs, this.t, this.startT ?? this.t) ?? null;
   }
 
   /** Driver corrected during the trip (see IntelligenceHub.setBaseline). */
   setBaseline(baseline: PersonalBaselineProfile | null) {
+    this.norms = new LiveNorms(baseline);
     this.intel?.setBaseline(baseline);
   }
 
@@ -477,7 +500,9 @@ export class Engine {
     this.state = { ...st, level: this.ladder.level };
     this.applyActions(actions);
     const sp = this.speedKmh ?? 0;
+    const normChange = this.norms.tick(t, fast);
     const warn = this.warnings.step({
+      personalChange: normChange?.message ?? null,
       t,
       // Eye closures warn once the car is rolling; below that (or speed unknown) they are ignored.
       closureMs: this.face.closure && rolling ? t - this.face.closure.start : 0,
@@ -663,6 +688,7 @@ export class Engine {
       position: { lat: this.lat, lon: this.lon },
       noFaceMs: this.noFaceMs(),
       intelligence: this.intel?.snapshot() ?? null,
+      personal: this.norms.view(),
       warning: this.warnings.view(),
     };
   }

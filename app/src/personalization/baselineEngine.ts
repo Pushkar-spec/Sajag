@@ -26,6 +26,8 @@ import { mad, median, quantile, MAD_SCALE, thin, trimmedMean } from './robustSta
 
 /** Trip medians kept per metric. */
 const MAX_TRIP_CENTERS = 30;
+/** A trip's own value (trip centre) needs at most this many samples (10 blinks is about 1 min). */
+const TRIP_CENTER_MIN_SAMPLES = 10;
 /** Asymptotic efficiency factor of the median (its standard error ≈ 1.2533 σ / √n). */
 const MEDIAN_SE = 1.2533;
 
@@ -158,7 +160,8 @@ export function mergeTrip(prev: PersonalBaselineProfile, trip: TripLearning): Pe
       -P.reservoirSize,
     );
     p.samples[m] = reservoir;
-    if (fresh.length >= METRICS[m].minTripSamples)
+    // Per-trip value for the profile's trend charts and live limits: short trips count too.
+    if (fresh.length >= Math.min(METRICS[m].minTripSamples, TRIP_CENTER_MIN_SAMPLES))
       p.tripCenters![m] = [...(p.tripCenters![m] ?? []), trimmedMean(fresh)!].slice(-MAX_TRIP_CENTERS);
     const old = p.metrics[m];
     let med = median(reservoir)!;

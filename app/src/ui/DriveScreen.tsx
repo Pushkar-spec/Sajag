@@ -25,6 +25,7 @@ import { learning } from '../config/learning';
 import type { TripIntelligence } from '../intelligence/tripIntelligence';
 import type { DriverChoice } from './Home';
 import { Gauge } from './Gauge';
+import type { Band, LiveNormsView } from '../personalization/liveNorms';
 import { sendSos, syncNow } from '../sync/cloud';
 
 /**
@@ -61,7 +62,8 @@ const MODE_UI: Record<WarningMode, { label: string; title: string; bg: string; r
 };
 
 /** One line on screen for the cause of the current warning. */
-function warningText(mode: WarningMode, reason: string | null): string {
+function warningText(mode: WarningMode, reason: string | null, personal?: string | null): string {
+  if (reason === 'personal_change') return personal ?? 'Change from your normal: stay alert';
   if (reason === 'eyes_closed') return mode === 'mid' ? 'Eyes closing: stay alert' : 'Eyes closed: wake up!';
   if (reason === 'no_response') return 'No response: alerting your contacts';
   if (reason === 'fatigue') return 'You seem tired: take a break soon';
@@ -281,7 +283,7 @@ export function DriveScreen({
               <h1 className="text-4xl font-light tracking-tight sm:text-6xl">{ui.title}</h1>
               {mode !== 'none' && warning?.reason && (
                 <p className={`mt-1 ${alarm ? 'text-xl font-bold' : 'text-base'} text-white/90`}>
-                  {warningText(mode, warning.reason)}
+                  {warningText(mode, warning.reason, snap?.personal.change?.message)}
                 </p>
               )}
             </div>
@@ -371,6 +373,7 @@ export function DriveScreen({
               </span>
             ))}
           </div>
+          {snap?.personal && <PersonalRow p={snap.personal} />}
           {gateNote && <p className="text-xs text-sky-200">{gateNote}</p>}
           {!view.motionSeen && source.kind === 'live' && (
             <p className="text-xs text-amber-300">No motion sensor data yet: driving events are off.</p>
@@ -426,6 +429,49 @@ export function DriveScreen({
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * Live blink rate and blink length vs this driver's normal (learned from past trips, or a new
+ * driver's first minutes this trip). Red when outside the band.
+ */
+function PersonalRow({ p }: { p: LiveNormsView }) {
+  const r = p.limits.blinkRate;
+  const m = p.limits.blinkMs;
+  const whose = (b: Band) =>
+    b.source === 'learned'
+      ? `your normal (${b.trips} trips)`
+      : b.source === 'this_trip'
+        ? 'your normal (this trip)'
+        : 'typical';
+  const out = (v: number | null, lo: number, hi: number) => v != null && (v < lo || v > hi);
+  return (
+    <div className="glass grid w-full gap-2 rounded-2xl p-3 text-xs sm:grid-cols-2">
+      <div>
+        <span className={out(p.blinkRate, r.lo, r.hi) ? 'font-bold text-red-300' : 'font-bold text-cyan-200'}>
+          Blink rate {p.blinkRate != null ? Math.round(p.blinkRate) : '--'}/min
+        </span>
+        <span className="text-slate-400">
+          {' '}
+          · {whose(r)} {Math.round(r.lo)}–{Math.round(r.hi)}
+        </span>
+      </div>
+      <div>
+        <span className={out(p.blinkMs, 0, m.hi) ? 'font-bold text-red-300' : 'font-bold text-cyan-200'}>
+          Blink length {p.blinkMs != null ? Math.round(p.blinkMs) : '--'} ms
+        </span>
+        <span className="text-slate-400">
+          {' '}
+          · {whose(m)} up to {Math.round(m.hi)}
+        </span>
+      </div>
+      {p.learningLeftMs != null && (
+        <div className="text-slate-400 sm:col-span-2">
+          Learning this driver&apos;s normal: {Math.ceil(p.learningLeftMs / 60_000)} min of face time left.
+        </div>
+      )}
     </div>
   );
 }

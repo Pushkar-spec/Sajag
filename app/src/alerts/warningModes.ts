@@ -3,7 +3,8 @@
  * ladder (ladder.ts) still scores and records levels, and feeds the fatigue mode.
  *
  *   low     small warning on screen, no sound: small safety cues (yawn, speeding, sharp turn,
- *           swerve, a short look away, face lost, a first L1 risk rise).
+ *           swerve, a short look away, face lost, a first L1 risk rise). A sudden change from
+ *           the driver's own blink normal (liveNorms.ts) is low too, with one soft beep.
  *   mid     warning on screen + 2 beeps: eyes closed 1–3 s (microsleep), head nod, rapid
  *           acceleration, harsh braking, looking away ≥ 4 s at speed.
  *   high    warning on screen + continuous siren: eyes closed ≥ 3 s ("long sleep").
@@ -47,6 +48,8 @@ export interface WarningInput {
   /** Ladder level after this tick (fatigue mode lasts while it stays ≥ 2 from fatigue). */
   ladderLevel: number;
   parked: boolean;
+  /** A sudden change from the driver's own normal started this tick (liveNorms.ts), or null. */
+  personalChange?: string | null;
 }
 
 export interface WarningView {
@@ -183,9 +186,12 @@ export class WarningModes {
 
     // ---- Low: on screen only ----
     const low =
+      (i.personalChange ? 'personal_change' : null) ??
       i.newEvents.find((e) => !MID_EVENTS.has(e) && !CLOSURE_EVENTS.has(e)) ??
       (i.ladder.some((a) => a.kind === 'raise' && a.level === 1) ? 'risk' : null);
     if (low && (RANK[this.mode] <= RANK.low || !shown)) {
+      // A sudden change from the driver's own normal gets one soft beep; other low cues are silent.
+      if (low === 'personal_change') out.push({ kind: 'beeps', count: 1 });
       this.set('low', low, t, out);
       this.showUntil = t + T.WARN_SHOW_MS;
       return out;

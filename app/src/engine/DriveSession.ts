@@ -231,6 +231,9 @@ export class DriveSession {
     return this.opts.intelligence?.flags ?? DEFAULT_FLAGS;
   }
 
+  /** The driver was recognised by face at the start of this trip (their trips may be learned). */
+  private faceConfirmed = false;
+
   constructor(private readonly opts: DriveSessionOptions) {
     setLearning(opts.learning);
     const intel = opts.intelligence;
@@ -433,6 +436,7 @@ export class DriveSession {
     const frames = this.calib.frames;
     this.calib = createCalibrationBuffer();
     this.baseline = p;
+    this.faceConfirmed = true;
     this.saved = saved;
     this.tripCal = cal;
     this.freshCal = null;
@@ -779,6 +783,9 @@ export class DriveSession {
       if (how === 'fallback') how = 'new';
     }
     this.baseline = p;
+    // Recognised (or enrolled / new) by face: the trip is this driver's and may be learned. With no
+    // face measurement, only when this is the one driver on the phone.
+    this.faceConfirmed = how !== 'fallback' || this.profiles.length === 1;
     this.update({ driver: this.driverView(how, distance, by) });
   }
 
@@ -874,7 +881,12 @@ export class DriveSession {
     this.engine = new Engine({
       profile,
       intelligence: intel
-        ? { flags: intel.flags, baseline: this.baseline, driverConfirmed: intel.driverConfirmed }
+        ? {
+            flags: intel.flags,
+            baseline: this.baseline,
+            // Fixed 12 Dec: Home always passes false, so before this no trip was ever learned.
+            driverConfirmed: intel.driverConfirmed || (this.faceConfirmed && this.baseline != null),
+          }
         : undefined,
       replay: this.replay,
       wallClock: this.wallClock,

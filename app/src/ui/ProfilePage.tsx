@@ -6,6 +6,7 @@
  */
 import { useEffect, useState } from 'react';
 import * as T from '../config/thresholds';
+import { LEARNED_MIN_TRIPS, limitsFromProfile, type Band } from '../personalization/liveNorms';
 import { computeStatus, qualityOf } from '../personalization/baselineEngine';
 import { listBaselines } from '../personalization/baselineRepository';
 import { MIN_TREND_TRIPS, seriesOf, trendOf, type Trend } from '../personalization/trends';
@@ -148,6 +149,32 @@ function MetricCard({ p, c }: { p: PersonalBaselineProfile; c: Card }) {
   );
 }
 
+/** The live "sudden change" limits this driver's NEXT trip will use (updated after every trip). */
+function LiveLimits({ p }: { p: PersonalBaselineProfile }) {
+  const l = limitsFromProfile(p);
+  const src = (b: Band) =>
+    b.source === 'learned'
+      ? `learned from ${b.trips} trips`
+      : `default until ${LEARNED_MIN_TRIPS} trips; a new driver's first 5 min set it live`;
+  return (
+    <dl className="mt-3 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 border-t border-white/10 pt-2">
+      <dt className="col-span-2 font-semibold">Sudden-change warning (next trip)</dt>
+      <dt className="text-slate-300">Blink rate normal band</dt>
+      <dd className="font-semibold">
+        {Math.round(l.blinkRate.lo)}–{Math.round(l.blinkRate.hi)} /min
+      </dd>
+      <dt className="col-span-2 text-xs text-slate-400">{src(l.blinkRate)}</dt>
+      <dt className="text-slate-300">Blink length up to</dt>
+      <dd className="font-semibold">{Math.round(l.blinkMs.hi)} ms</dd>
+      <dt className="col-span-2 text-xs text-slate-400">{src(l.blinkMs)}</dt>
+      <dt className="col-span-2 text-xs text-slate-400">
+        Outside the band for 1 min while driving at {T.WARN_MIN_SPEED_KMH} km/h or more: a heads-up and one
+        beep.
+      </dt>
+    </dl>
+  );
+}
+
 function Thresholds({ p }: { p: PersonalBaselineProfile }) {
   const c = p.savedCalibration;
   return (
@@ -180,6 +207,7 @@ function Thresholds({ p }: { p: PersonalBaselineProfile }) {
           </p>
         </div>
       )}
+      <LiveLimits p={p} />
       <p className="mt-2 text-xs text-slate-400">
         Same for every driver: long blink {T.LONG_BLINK_MS / 1000} s, microsleep {T.MICROSLEEP_MS / 1000} s,
         looking away {T.OVERRIDE_LOOK_AWAY_MS / 1000} s at speed.

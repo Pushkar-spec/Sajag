@@ -30,6 +30,9 @@ interface MotionEpisode {
   speedKmh: number | null;
 }
 
+/** Blink rate needs this much face time in the trip (30 s, so short trips also count). */
+export const BLINK_RATE_MIN_FACE_MS = 30_000;
+
 export class TripCollector {
   readonly samples: Partial<Record<MetricId, number[]>> = {};
   readonly rejected: Record<string, number> = {};
@@ -155,7 +158,7 @@ export class TripCollector {
    * between people and situations to alarm on). Null under 1 minute of face time.
    */
   blinksPerMin(): number | null {
-    return this.faceMs >= 60_000 ? this.blinks / (this.faceMs / 60_000) : null;
+    return this.faceMs >= BLINK_RATE_MIN_FACE_MS ? this.blinks / (this.faceMs / 60_000) : null;
   }
 
   /** Per-trip metrics, added once at trip end. */

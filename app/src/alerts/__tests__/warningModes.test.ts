@@ -114,3 +114,14 @@ describe('five warning modes', () => {
     expect(r.w.mode).toBe('none');
   });
 });
+
+describe("sudden change from the driver's own normal (Patil, 12 Dec)", () => {
+  it('shows a low heads-up with the message and one soft beep, never a siren', () => {
+    const r = run(8000, (t) => ({
+      personalChange: t === 1000 ? 'Blink rate 30/min, usual for you 15/min (+100%)' : null,
+    }));
+    expect(r.kinds).toEqual(['beeps', 'warn', 'warn']); // shown for WARN_SHOW_MS, then back to normal
+    expect(r.log[0].a).toEqual({ kind: 'beeps', count: 1 });
+    expect(r.log[1].a).toMatchObject({ kind: 'warn', mode: 'low', reason: 'personal_change' });
+  });
+});

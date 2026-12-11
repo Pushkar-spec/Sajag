@@ -48,6 +48,44 @@ export const CALIBRATION_MAX_SPEED_KMH = 2;
 export const CALIBRATION_MAX_ACC_STD_MS2 = 0.6;
 export const CALIBRATION_MIN_FRAMES = 30;
 
+// ---------- Driver recognition and learned calibration (Patil, 11 Dec 2026) ----------
+// Face code = 128 numbers from the dlib ResNet face network (face-api.js weights), computed and
+// kept on the phone. dlib's own same-person cut-off is 0.6 (99.38 % on LFW); a shared family
+// phone uses a stricter 0.55 to recognise and a looser 0.65 to decide the driver has changed, so
+// poor light cannot flip a driver back and forth. Starting values: not yet measured on our phones.
+/** First part of the 10 s calibration given to recognising the driver. */
+export const FACE_ID_RECOGNISE_MS = 2000;
+/** If the face model is still loading, recognition may finish this late and still skip the rest. */
+export const FACE_ID_RECOGNISE_MAX_MS = 5000;
+/** Face codes needed before a recognition decision. */
+export const FACE_ID_MIN_CODES = 2;
+/** Face-code distance at or below this = the same driver (recognition). */
+export const FACE_ID_MATCH_DIST = 0.55;
+/** Two stored drivers closer to the face than this gap apart = unsure: calibrate normally. */
+export const FACE_ID_AMBIGUOUS_GAP = 0.05;
+/** Face-code distance above this from the current driver counts as a different person. */
+export const FACE_ID_SWITCH_DIST = 0.65;
+/** Head turned more than this from the calibrated pose: no face code (frontal faces only). */
+export const FACE_ID_MAX_POSE_DEG = 15;
+/** Trips/codes averaged into a stored face code (later ones keep adapting it slowly). */
+export const FACE_ID_MAX_COUNT = 20;
+/** During the trip, check who is driving this often (background, nothing shown). */
+export const DRIVER_CHECK_INTERVAL_MS = 12_000;
+/** Consecutive "different person" checks needed before the driver is switched (≈ 24 s). */
+export const DRIVER_SWITCH_CONFIRMATIONS = 2;
+/** A new driver's calibration is refined from each window of this length… */
+export const CAL_REFINE_WINDOW_MS = 300_000;
+/** …until this much driving has been learned. */
+export const CAL_REFINE_MAX_MS = 3_600_000;
+/** A window needs this many frontal face frames to be used. */
+export const CAL_REFINE_MIN_FRAMES = 300;
+/** Weight of the 10 s calibration in the running average, as if it were this much driving. */
+export const CAL_REFINE_CAL_WEIGHT_MS = 300_000;
+/** The learned open-eye EAR stays within ±this share of the first calibration… */
+export const CAL_REFINE_EAR_BAND = 0.15;
+/** …and the resting mouth ratio within ±this. Drowsy windows (warnings) are never learned. */
+export const CAL_REFINE_MAR_BAND = 0.05;
+
 // ---------- Face episodes (§3) ----------
 // Human reference (SCORING_AND_ALERTS.md §3, checked 11 Dec 2026): a normal blink lasts
 // 100–400 ms; sleepiness studies call blinks > 250–500 ms "long"; Euro NCAP defines a microsleep

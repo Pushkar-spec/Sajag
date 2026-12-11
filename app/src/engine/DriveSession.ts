@@ -1,7 +1,14 @@
 /**
  * DriveSession: runs one trip end to end on a SignalSource (live or replay):
- * auto-calibration (10 s) → live monitoring → trip summary. Glues the FaceTracker, Engine,
- * Alert Manager, optional SessionRecorder and IndexedDB. Owns no detection logic itself.
+ * driver recognition (first 2 s) → calibration (10 s, new drivers only) → live monitoring →
+ * trip summary. Glues the FaceTracker, Engine, Alert Manager, optional SessionRecorder and
+ * IndexedDB. Owns no detection logic itself.
+ *
+ * Who is driving (live trips): the first seconds of the calibration screen recognise the face; a
+ * known driver skips the rest and starts with their saved calibration. During the trip the face
+ * is re-checked every ~12 s in the background; when another person takes over, the previous
+ * driver's data is saved and the new driver's (or a new profile with a background calibration)
+ * is loaded without any prompt. Face codes stay on the phone (personalization/driverId.ts).
  */
 import * as T from '../config/thresholds';
 import {
@@ -28,19 +35,27 @@ import {
 } from '../sync/db';
 import { DEFAULT_FLAGS, intelligenceConfig, type SajagFeatureFlags } from '../config/intelligence';
 import { createProfile, mergeTrip } from '../personalization/baselineEngine';
-import {
-  matchDriver,
-  nearestDriver,
-  SIGNATURE,
-  signatureFrom,
-  updateSignature,
-} from '../personalization/faceSignature';
+import { nearestDriver, SIGNATURE, signatureFrom, updateSignature } from '../personalization/faceSignature';
 import { faceCutoffs, rememberCalibration } from '../personalization/faceCutoffs';
+import {
+  DriverWatch,
+  fromSaved,
+  isDifferentDriver,
+  meanCode,
+  recogniseDriver,
+  RefineWindow,
+  refineSaved,
+  toSaved,
+  updateDescriptor,
+  type FaceIdentity,
+} from '../personalization/driverId';
+import { FaceIdModel, faceIdDistance } from '../pipeline/face/FaceIdModel';
+import { median } from '../lib/math';
 import { setLearning, type LearningSettings } from '../config/learning';
 import { uuid } from '../lib/math';
 import { listBaselines, loadBaseline, saveBaseline } from '../personalization/baselineRepository';
 import type { TripIntelligence } from '../intelligence/tripIntelligence';
-import type { PersonalBaselineProfile } from '../types';
+import type { PersonalBaselineProfile, SavedCalibration } from '../types';
 import type { CalibrationProfile, FaceFeatures, Language, RiskState, Sample, TripSummary } from '../types';
 import { Engine, type EngineSnapshot } from './Engine';
 
@@ -49,6 +64,8 @@ export type Phase = 'loading' | 'calibrating' | 'driving' | 'ended' | 'error';
 export interface SessionView {
   phase: Phase;
   calibProgress: number;
+  /** 'recognising': the first seconds of the calibration screen, looking for a known face. */
+  calibStage: 'recognising' | 'calibrating';
   calibHint: string | null;
   calibWarnings: string[];
   snapshot: EngineSnapshot | null;
@@ -65,6 +82,8 @@ export interface SessionView {
   driver: DriverView | null;
   /** Eye and yawn cut-offs in use this trip (debug panel); null before calibration ends. */
   cutoffs: CutoffView | null;
+  /** Face recognition network status ('off': replay or not learning drivers). */
+  faceId: 'loading' | 'ready' | 'failed' | 'off';
   /** Eye-state model: 'off' when disabled in Settings; threshold is set by calibration. */
   eyeModel: {
     status: EyeModelStatus | 'off';
@@ -81,15 +100,22 @@ export interface DriverView {
   how: 'recognised' | 'enrolled' | 'new' | 'fallback' | 'chosen' | 'none';
   profileId: string | null;
   name: string | null;
-  /** Face-proportion distance to the matched profile (debug, for tuning the threshold). */
+  /** Distance to the nearest stored driver (debug, for tuning the threshold). */
   distance: number | null;
+  /** What the distance measures: face code (network) or face proportions. */
+  by: 'face' | 'shape' | null;
+  /** Last background check: face-code distance to the current driver (debug). */
+  checkDistance: number | null;
   /** Other drivers on this phone, for "Not me". */
   others: { profileId: string; name: string }[];
 }
 
 export interface CutoffView {
-  /** 'usual': the driver's stored calibrations keep today's measurement near their usual. */
-  source: 'today' | 'usual';
+  /** 'usual': the driver's stored calibrations keep today's measurement near their usual;
+   *  'saved': a recognised driver's saved calibration (no 10 s calibration this trip). */
+  source: 'today' | 'usual' | 'saved';
+  /** Driving learned into the saved calibration, in minutes (refined up to 60). */
+  learnedMin: number | null;
   /** Today's measurement was unusual and was pulled back toward the usual. */
   adjusted: boolean;
   /** The driver's calibrations stored before this trip. */
@@ -150,6 +176,7 @@ export class DriveSession {
   view: SessionView = {
     phase: 'loading',
     calibProgress: 0,
+    calibStage: 'recognising',
     calibHint: null,
     calibWarnings: [],
     snapshot: null,
@@ -163,14 +190,38 @@ export class DriveSession {
     intelligence: null,
     driver: null,
     cutoffs: null,
+    faceId: 'off',
     eyeModel: { status: 'off', threshold: null, latencyMs: 0, backend: null },
   };
   private baseline: PersonalBaselineProfile | null = null;
   /** All driver profiles on this phone (loaded at start) and this trip's face signature. */
   private profiles: PersonalBaselineProfile[] = [];
   private tripSignature: number[] | null = null;
-  /** This trip's own calibration, before it is kept near the driver's usual values. */
+  /** Calibration in use for the current driver (neutral pose + eye and mouth cut-offs). */
   private tripCal: CalibrationProfile | null = null;
+  /** This trip's own 10 s calibration, before it is kept near the usual (null: none taken). */
+  private freshCal: CalibrationProfile | null = null;
+  /** Face recognition network (null: replay or not learning drivers). */
+  private faceId: FaceIdModel | null = null;
+  /** Face codes taken during the calibration screen. */
+  private calCodes: number[][] = [];
+  private lastCodeReqT = -Infinity;
+  private recogDecided = false;
+  /** Current driver's face code measured this trip (running mean). */
+  private tripCode: { version: 1; v: number[]; n: number } | undefined;
+  /** Current driver's saved calibration, refined every 5 min during their first hour. */
+  private saved: SavedCalibration | null = null;
+  private refine = new RefineWindow();
+  private watch = new DriverWatch();
+  private lastCheckT = -Infinity;
+  private checking = false;
+  /** Recent frontal face proportions and frames (background check and calibration). */
+  private recentShapes: number[][] = [];
+  private recentFrames: FaceFeatures[] = [];
+  /** The driver changed during this trip: its driving statistics are not learned (mixed). */
+  private switched = false;
+  /** A new driver took over but no background calibration was possible yet. */
+  private needsCal = false;
   private lastLumaT = -Infinity;
   private lumaCanvas: HTMLCanvasElement | null = null;
 
@@ -197,6 +248,11 @@ export class DriveSession {
     return this.opts.source.kind === 'replay';
   }
 
+  /** Live trip that learns per-driver profiles (recognition, background checks). */
+  private get learnsDrivers() {
+    return this.flags.personalizedBaseline && !this.replay;
+  }
+
   private update(p: Partial<SessionView>) {
     this.view = { ...this.view, ...p };
     this.opts.onView(this.view);
@@ -212,9 +268,11 @@ export class DriveSession {
         const m = new EyeStateModel();
         this.eyeModel = m;
         void m.load().then(() => {
-          // Only useful if it can join this trip's calibration; otherwise save the battery.
+          // Only useful if it can join this trip's calibration, or the recognised driver has a
+          // saved threshold; otherwise save the battery.
           const early = this.view.phase === 'loading' || this.view.phase === 'calibrating';
-          if (m.status === 'ready' && this.eyeModel === m && early) this.tracker.eyeModel = m;
+          const saved = this.tripCal?.eyeModelThreshold != null;
+          if (m.status === 'ready' && this.eyeModel === m && (early || saved)) this.tracker.eyeModel = m;
         });
       }
       // Personal baseline: loaded before calibration ends; a missing or invalid record = off.
@@ -226,6 +284,10 @@ export class DriveSession {
         } else {
           this.profiles = await listBaselines().catch(() => []);
           this.tracker.collectShape = true;
+          // Face recognition network: loads in the background; until it is ready (or if it
+          // fails) drivers are told apart by face proportions alone.
+          this.faceId = new FaceIdModel();
+          void this.faceId.load();
         }
       }
       await this.tracker.init();
@@ -295,12 +357,281 @@ export class DriveSession {
     this.view.face = f;
     if (this.view.phase === 'calibrating') {
       addFrame(this.calib, f);
+      if (this.learnsDrivers) {
+        this.requestCalibrationCode(video, f, t);
+        if (!this.recogDecided && this.tryRecognise(t)) return;
+      }
       const p = progress(this.calib, t);
       if (p >= 1) this.finishCalibration();
       else if (Math.abs(p - this.view.calibProgress) > 0.02) this.update({ calibProgress: p });
       return;
     }
     this.engine?.handleFace(f);
+    if (this.learnsDrivers && this.engine) this.trackDriver(video, f, t);
+  }
+
+  /** Face code of a frontal calibration frame, a few times a second (at most 8). */
+  private requestCalibrationCode(video: HTMLVideoElement, f: FaceFeatures, t: number) {
+    const m = this.faceId;
+    const lm = this.tracker.lastLandmarks;
+    if (!m || m.status !== 'ready' || !lm || !f.faceFound) return;
+    if (this.calCodes.length >= 8 || t - this.lastCodeReqT < 250) return;
+    const faces = this.calib.frames.filter((x) => x.faceFound);
+    if (Math.abs(f.yawDeg - median(faces.map((x) => x.yawDeg))) > T.FACE_ID_MAX_POSE_DEG) return;
+    if (Math.abs(f.pitchDeg - median(faces.map((x) => x.pitchDeg))) > T.FACE_ID_MAX_POSE_DEG) return;
+    this.lastCodeReqT = t;
+    void m.describe(video, video.videoWidth, video.videoHeight, lm).then((c) => {
+      if (c && this.view.phase === 'calibrating') this.calCodes.push(c);
+    });
+  }
+
+  /**
+   * The first seconds of the calibration screen: a driver recognised by face code, with a saved
+   * calibration, skips the rest of the calibration. Waits up to FACE_ID_RECOGNISE_MAX_MS for the
+   * face model; otherwise (or for a new or uncertain face) the 10 s calibration simply goes on.
+   */
+  private tryRecognise(t: number): boolean {
+    const startT = this.calib.startT;
+    if (startT == null) return false;
+    const elapsed = t - startT;
+    if (elapsed < T.FACE_ID_RECOGNISE_MS) return false;
+    const anyone = this.profiles.some((p) => p.faceDescriptor && p.savedCalibration);
+    const enough = this.calCodes.length >= T.FACE_ID_MIN_CODES;
+    const modelFailed = !this.faceId || this.faceId.status === 'failed';
+    if (anyone && !enough && !modelFailed && elapsed < T.FACE_ID_RECOGNISE_MAX_MS) return false;
+    this.recogDecided = true;
+    const r =
+      anyone && enough
+        ? recogniseDriver({ code: meanCode(this.calCodes), signature: null }, this.profiles)
+        : null;
+    if (
+      r &&
+      r.by === 'face' &&
+      r.sure &&
+      r.profile.savedCalibration &&
+      this.startKnownDriver(r.profile, r.distance)
+    )
+      return true;
+    this.update({ calibStage: 'calibrating' });
+    return false;
+  }
+
+  /** Known driver: today's head pose and phone mount from the first seconds, saved eye/mouth values. */
+  private startKnownDriver(p: PersonalBaselineProfile, distance: number): boolean {
+    const today = finishCalibration(this.calib, new Date(), { ignoreMotionGates: true });
+    if (!today.ok) {
+      // Too few face frames so far: try again on the next frame while recognition time remains.
+      const startT = this.calib.startT ?? 0;
+      const last = this.calib.frames[this.calib.frames.length - 1]?.t ?? startT;
+      if (last - startT < T.FACE_ID_RECOGNISE_MAX_MS) this.recogDecided = false;
+      return false;
+    }
+    const saved = p.savedCalibration!;
+    const cal = fromSaved(saved, today.profile);
+    const frames = this.calib.frames;
+    this.calib = createCalibrationBuffer();
+    this.baseline = p;
+    this.saved = saved;
+    this.tripCal = cal;
+    this.freshCal = null;
+    const code = meanCode(this.calCodes);
+    this.tripCode = code ? { version: 1, v: code, n: 1 } : undefined;
+    this.tripSignature = this.signatureOf(frames, cal);
+    this.alerts.say('calib_done', true);
+    void saveCalibration(cal);
+    this.startEngine(cal);
+    this.update({
+      phase: 'driving',
+      calibProgress: 1,
+      calibHint: null,
+      calibWarnings: today.warnings.filter((w) => !w.startsWith('AI eye check')),
+      driver: this.driverView('recognised', distance, 'face'),
+      cutoffs: this.savedCutoffView(cal),
+      eyeModel: { ...this.eyeModelView(), threshold: cal.eyeModelThreshold ?? null },
+    });
+    if (cal.eyeModelThreshold != null && this.eyeModel?.status === 'ready')
+      this.tracker.eyeModel = this.eyeModel;
+    return true;
+  }
+
+  private signatureOf(frames: FaceFeatures[], cal: CalibrationProfile): number[] | null {
+    return signatureFrom(
+      frames
+        .filter(
+          (f) =>
+            f.faceFound &&
+            f.shape &&
+            Math.abs(f.yawDeg - cal.neutralYawDeg) <= SIGNATURE.maxPoseDeg &&
+            Math.abs(f.pitchDeg - cal.neutralPitchDeg) <= SIGNATURE.maxPoseDeg,
+        )
+        .map((f) => f.shape!),
+    );
+  }
+
+  private savedCutoffView(cal: CalibrationProfile): CutoffView {
+    return {
+      source: 'saved',
+      adjusted: false,
+      trips: this.baseline?.calibrationHistory?.earOpen.length ?? 0,
+      todayEarOpen: cal.earOpen,
+      usualEarOpen: this.saved?.baseEarOpen ?? null,
+      earClosed: cal.earClosedThreshold,
+      yawnMar: cal.marClosed + T.YAWN_MAR_DELTA,
+      learnedMin: this.saved ? Math.round(this.saved.learnedMs / 60_000) : null,
+    };
+  }
+
+  /**
+   * Live trip, every face frame: refine a new driver's calibration every 5 minutes, and every
+   * ~12 s check in the background that the same person is still driving.
+   */
+  private trackDriver(video: HTMLVideoElement, f: FaceFeatures, t: number) {
+    const cal = this.tripCal;
+    if (!cal || !this.engine) return;
+    this.recentFrames.push(f);
+    while (this.recentFrames.length && this.recentFrames[0].t < t - T.CALIBRATION_DURATION_MS)
+      this.recentFrames.shift();
+    const frontal =
+      f.faceFound &&
+      Math.abs(f.yawDeg - cal.neutralYawDeg) <= T.FACE_ID_MAX_POSE_DEG &&
+      Math.abs(f.pitchDeg - cal.neutralPitchDeg) <= T.FACE_ID_MAX_POSE_DEG;
+    if (frontal && f.shape) {
+      this.recentShapes.push(f.shape);
+      if (this.recentShapes.length > SIGNATURE.minFrames) this.recentShapes.shift();
+    }
+    if (!this.baseline) return; // "Don't learn this trip"
+
+    // 5-minute refinement of the saved calibration (first hour of a driver's driving).
+    if (this.saved && this.saved.learnedMs < T.CAL_REFINE_MAX_MS) {
+      this.refine.add(f, cal);
+      if (this.refine.full(t)) {
+        const next = refineSaved(this.saved, {
+          ear: this.refine.ear,
+          mar: this.refine.mar,
+          ms: t - (this.refine.startT ?? t),
+          tainted: this.refine.tainted,
+        });
+        if (next !== this.saved) {
+          this.saved = next;
+          this.tripCal = fromSaved(next, cal);
+          this.engine.setCalibration(this.tripCal);
+          this.update({ cutoffs: this.savedCutoffView(this.tripCal) });
+        }
+        this.refine.reset();
+      }
+    }
+
+    // Background driver check.
+    if (this.checking || !frontal || t - this.lastCheckT < T.DRIVER_CHECK_INTERVAL_MS) return;
+    this.lastCheckT = t;
+    const signature = signatureFrom(this.recentShapes);
+    const m = this.faceId;
+    const lm = this.tracker.lastLandmarks;
+    if (m?.status === 'ready' && lm) {
+      this.checking = true;
+      void m
+        .describe(video, video.videoWidth, video.videoHeight, lm)
+        .then((code) => this.checkDriver({ code, signature }))
+        .finally(() => (this.checking = false));
+    } else this.checkDriver({ code: null, signature });
+  }
+
+  private checkDriver(now: FaceIdentity) {
+    if (this.view.phase !== 'driving' || !this.engine || !this.baseline) return;
+    const ref: FaceIdentity = {
+      code: this.tripCode?.v ?? this.baseline.faceDescriptor?.v ?? null,
+      signature: this.tripSignature ?? this.baseline.faceSignature?.v ?? null,
+    };
+    const different = isDifferentDriver(ref, now);
+    if (different === false) {
+      // Same person: keep their face code and proportions up to date for this trip.
+      if (now.code) this.tripCode = updateDescriptor(this.tripCode, now.code);
+      if (!this.tripSignature && now.signature) this.tripSignature = now.signature;
+    }
+    if (this.needsCal) this.calibrateInBackground();
+    const checkDistance = ref.code && now.code ? faceIdDistance(ref.code, now.code) : null;
+    if (this.watch.step(different)) void this.switchDriver(now);
+    else if (this.view.driver) this.update({ driver: { ...this.view.driver, checkDistance } });
+  }
+
+  /** Calibration from the last 10 s of frames (car may be moving; the mount stays as it was). */
+  private recentCalibration(): CalibrationProfile | null {
+    const b = createCalibrationBuffer();
+    for (const x of this.recentFrames) addFrame(b, x);
+    const r = finishCalibration(b, new Date(), { ignoreMotionGates: true });
+    if (!r.ok || !this.tripCal) return null;
+    return { ...r.profile, gravityPhone: this.tripCal.gravityPhone, forwardPhone: this.tripCal.forwardPhone };
+  }
+
+  /**
+   * Another person is driving. Saves the previous driver's face data and calibration, then loads
+   * the new driver's saved data, or makes a new profile with a background calibration. Nothing is
+   * announced; the driver chip and the live numbers simply follow the new driver.
+   */
+  private async switchDriver(now: FaceIdentity) {
+    const old = this.baseline;
+    if (old) {
+      const next = this.withIdentity(old);
+      this.profiles = this.profiles.map((p) => (p.profileId === next.profileId ? next : p));
+      await saveBaseline(next).catch(() => undefined);
+    }
+    this.switched = true;
+    const r = recogniseDriver(
+      now,
+      this.profiles.filter((p) => p.profileId !== old?.profileId),
+    );
+    let p = r?.profile ?? null;
+    if (!p) {
+      p = createProfile(`Driver ${this.profiles.length + 1}`, uuid(), new Date());
+      this.profiles.push(p);
+    }
+    this.baseline = p;
+    this.engine?.setBaseline(p);
+    this.tripCode = now.code ? { version: 1, v: now.code, n: 1 } : undefined;
+    this.tripSignature = now.signature;
+    this.freshCal = null;
+    this.saved = p.savedCalibration ?? null;
+    this.refine.reset();
+    this.watch.reset();
+    const today = this.recentCalibration();
+    this.needsCal = !today && !p.savedCalibration;
+    if (p.savedCalibration) this.applyCalibration(fromSaved(p.savedCalibration, today ?? this.tripCal!));
+    else if (today) {
+      this.freshCal = today;
+      this.saved = toSaved(today);
+      this.applyCalibration(today);
+    }
+    this.update({ driver: this.driverView(r ? 'recognised' : 'new', r?.distance ?? null, r?.by ?? null) });
+  }
+
+  private calibrateInBackground() {
+    const today = this.recentCalibration();
+    if (!today) return;
+    this.needsCal = false;
+    this.freshCal = today;
+    this.saved = toSaved(today);
+    this.applyCalibration(today);
+  }
+
+  private applyCalibration(cal: CalibrationProfile) {
+    this.tripCal = cal;
+    this.engine?.setCalibration(cal, { newDriver: true });
+    if (this.saved?.learnedMs) this.update({ cutoffs: this.savedCutoffView(cal) });
+    else this.cutoffsFor(cal);
+  }
+
+  /** The driver's profile with this trip's face data and calibration folded in. */
+  private withIdentity(p: PersonalBaselineProfile): PersonalBaselineProfile {
+    let next = p;
+    if (this.tripSignature)
+      next = { ...next, faceSignature: updateSignature(next.faceSignature, this.tripSignature) };
+    if (this.tripCode)
+      next = { ...next, faceDescriptor: updateDescriptor(next.faceDescriptor, this.tripCode.v) };
+    // Only a real 10 s (or background) calibration joins the history of usual values.
+    if (this.freshCal)
+      next = { ...next, calibrationHistory: rememberCalibration(next.calibrationHistory, this.freshCal) };
+    if (this.saved) next = { ...next, savedCalibration: this.saved };
+    return next;
   }
 
   private finishCalibration() {
@@ -309,18 +640,24 @@ export class DriveSession {
     this.calib = createCalibrationBuffer();
     if (!r.ok) {
       this.alerts.say(r.quality === 'moving' ? 'calib_stop' : 'calib_face', true);
-      this.update({ calibProgress: 0, calibHint: r.hint });
+      // The next attempt looks for a known face again.
+      this.recogDecided = false;
+      this.update({ calibProgress: 0, calibStage: 'recognising', calibHint: r.hint });
       return;
     }
     this.alerts.say('calib_done', true);
     if (!this.replay) void saveCalibration(r.profile);
-    if (this.flags.personalizedBaseline && !this.replay) this.identifyDriver(frames, r.profile);
-    this.tracker.collectShape = false;
-    this.tripCal = r.profile;
+    if (this.learnsDrivers) this.identifyDriver(frames, r.profile);
+    this.freshCal = r.profile;
     const cut = this.cutoffsFor(r.profile);
+    this.tripCal = cut.profile;
+    // A driver's first full calibration becomes their saved calibration (next trip skips it).
+    if (this.learnsDrivers && this.baseline)
+      this.saved = this.baseline.savedCalibration ?? toSaved(cut.profile);
     this.startEngine(cut.profile);
     this.update({
       phase: 'driving',
+      calibStage: 'calibrating',
       calibProgress: 1,
       calibHint: null,
       calibWarnings: cut.adjusted ? [...r.warnings, UNUSUAL_CALIBRATION] : r.warnings,
@@ -345,17 +682,29 @@ export class DriveSession {
       .map((f) => f.shape!);
     const sig = signatureFrom(shapes);
     this.tripSignature = sig;
+    const code = this.calCodes.length >= T.FACE_ID_MIN_CODES ? meanCode(this.calCodes) : null;
+    this.tripCode = code ? { version: 1, v: code, n: 1 } : undefined;
     let how: DriverView['how'];
     let distance: number | null = null;
+    let by: DriverView['by'] = null;
     let p: PersonalBaselineProfile | null = null;
-    if (sig) {
-      const m = matchDriver(sig, this.profiles);
-      distance = nearestDriver(sig, this.profiles)?.distance ?? null;
+    if (sig || code) {
+      const m = recogniseDriver({ code, signature: sig }, this.profiles);
+      const coded = this.profiles.filter((x) => x.faceDescriptor);
+      if (code && coded.length) {
+        distance = Math.min(...coded.map((x) => faceIdDistance(code, x.faceDescriptor!.v)));
+        by = 'face';
+      } else if (sig) {
+        distance = nearestDriver(sig, this.profiles)?.distance ?? null;
+        by = 'shape';
+      }
       if (m) {
         p = m.profile;
         how = 'recognised';
+        distance = m.distance;
+        by = m.by;
       } else {
-        p = this.profiles.find((x) => !x.faceSignature) ?? null;
+        p = this.profiles.find((x) => !x.faceSignature && !x.faceDescriptor) ?? null;
         how = p ? 'enrolled' : 'new';
       }
     } else {
@@ -372,16 +721,22 @@ export class DriveSession {
       if (how === 'fallback') how = 'new';
     }
     this.baseline = p;
-    this.update({ driver: this.driverView(how, distance) });
+    this.update({ driver: this.driverView(how, distance, by) });
   }
 
-  private driverView(how: DriverView['how'], distance: number | null): DriverView {
+  private driverView(
+    how: DriverView['how'],
+    distance: number | null,
+    by: DriverView['by'] = null,
+  ): DriverView {
     const b = this.baseline;
     return {
       how,
       profileId: b?.profileId ?? null,
       name: b?.driverLocalId ?? null,
       distance,
+      by,
+      checkDistance: null,
       others: this.profiles
         .filter((p) => p.profileId !== b?.profileId)
         .map((p) => ({ profileId: p.profileId, name: p.driverLocalId })),
@@ -400,8 +755,21 @@ export class DriveSession {
     }
     this.baseline = p;
     this.engine?.setBaseline(p);
-    // The eye and yawn cut-offs follow the driver: re-derive them from this trip's calibration.
-    if (this.tripCal && this.engine) this.engine.setCalibration(this.cutoffsFor(this.tripCal).profile);
+    this.watch.reset();
+    this.refine.reset();
+    // The eye and yawn cut-offs follow the driver: their saved calibration, else this trip's.
+    const base = this.freshCal ?? this.tripCal;
+    if (base && this.engine) {
+      if (p?.savedCalibration) {
+        this.saved = p.savedCalibration;
+        this.tripCal = fromSaved(p.savedCalibration, base);
+        this.update({ cutoffs: this.savedCutoffView(this.tripCal) });
+      } else {
+        this.tripCal = this.cutoffsFor(base).profile;
+        this.saved = p ? toSaved(this.tripCal) : null;
+      }
+      this.engine.setCalibration(this.tripCal);
+    }
     this.update({ driver: this.driverView(p ? 'chosen' : 'none', null) });
   }
 
@@ -421,6 +789,7 @@ export class DriveSession {
         usualEarOpen: cut.usualEarOpen,
         earClosed: cut.profile.earClosedThreshold,
         yawnMar: cut.profile.marClosed + T.YAWN_MAR_DELTA,
+        learnedMin: null,
       },
     });
     return cut;
@@ -471,10 +840,14 @@ export class DriveSession {
   }
 
   private publishSnapshot() {
+    const snap = this.engine?.snapshot() ?? null;
+    // A refinement window with any warning above "low" is not learned (eyes may be drowsy).
+    if (snap && (snap.level >= 2 || !['none', 'low'].includes(snap.warning.mode))) this.refine.tainted = true;
     this.update({
-      snapshot: this.engine?.snapshot() ?? null,
+      snapshot: snap,
       fps: this.tracker.fps,
       recording: this.recorder.active,
+      faceId: this.faceId?.status ?? 'off',
       eyeModel: this.eyeModelView(),
     });
   }
@@ -501,16 +874,13 @@ export class DriveSession {
     }
     if (this.baseline && !this.replay) {
       let next = this.baseline;
-      if (learning && record.baseline) {
+      // A trip shared by two drivers is not folded into either one's driving statistics.
+      if (learning && record.baseline && !this.switched) {
         next = mergeTrip(next, learning);
         record.baseline.statusAfter = next.status;
       }
-      // Remember this trip's face proportions so the driver is recognised next time.
-      if (this.tripSignature)
-        next = { ...next, faceSignature: updateSignature(next.faceSignature, this.tripSignature) };
-      // ...and its eye and mouth measurement, which keeps later calibrations near the usual.
-      if (this.tripCal)
-        next = { ...next, calibrationHistory: rememberCalibration(next.calibrationHistory, this.tripCal) };
+      // Remember this trip's face code, proportions, calibration and the refined saved calibration.
+      next = this.withIdentity(next);
       await saveBaseline(next);
       this.baseline = next;
     }
@@ -548,6 +918,7 @@ export class DriveSession {
     this.tracker.eyeModel = null;
     this.eyeModel?.dispose();
     this.eyeModel = null;
+    this.faceId?.dispose();
     document.removeEventListener('visibilitychange', this.onVisibility);
     await this.wakeLock?.release().catch(() => undefined);
     let summary: TripSummary | null = null;

@@ -7,7 +7,7 @@ import { DriveSession, type DriverView, type SessionView } from '../engine/Drive
 import { SIGNATURE } from '../personalization/faceSignature';
 import { download } from '../sources/SessionRecorder';
 import { EVENT_LABELS } from '../config/i18n';
-import { NO_FACE_WARN_MOVING_MS } from '../config/thresholds';
+import { FACE_ID_MATCH_DIST, FACE_ID_SWITCH_DIST, NO_FACE_WARN_MOVING_MS } from '../config/thresholds';
 import type { Settings } from '../sync/db';
 import type { SignalSource } from '../sources/SampleBus';
 import type { ReplaySource } from '../sources/ReplaySource';
@@ -212,8 +212,14 @@ export function DriveScreen({
       {view.phase === 'calibrating' ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center">
           <div ref={previewRef} className="h-48 w-36 overflow-hidden rounded-xl bg-black" />
-          <h2 className="text-2xl font-bold">Calibrating…</h2>
-          <p className="text-slate-300">Car still, look at the road ahead for 10 seconds.</p>
+          <h2 className="text-2xl font-bold">
+            {view.calibStage === 'recognising' ? 'Recognising driver…' : 'Calibrating…'}
+          </h2>
+          <p className="text-slate-300">
+            {view.calibStage === 'recognising'
+              ? 'Look at the road ahead. Known drivers start in about 2 seconds.'
+              : 'New face: car still, look at the road ahead for 10 seconds.'}
+          </p>
           <div className="h-3 w-64 overflow-hidden rounded-full bg-slate-700">
             <div
               className="h-full bg-emerald-400 transition-all"
@@ -416,18 +422,24 @@ function DebugPanel({ view }: { view: SessionView }) {
       </span>
       {view.driver && (
         <span className="col-span-3">
-          driver {view.driver.how} {view.driver.name ?? '-'} nearest face{' '}
+          driver {view.driver.how} {view.driver.name ?? '-'} nearest{' '}
+          {view.driver.by === 'shape' ? 'shape' : 'face code'}{' '}
           {view.driver.distance != null ? view.driver.distance.toFixed(3) : '--'} (match ≤{' '}
-          {SIGNATURE.matchThreshold})
+          {view.driver.by === 'shape' ? SIGNATURE.matchThreshold : FACE_ID_MATCH_DIST}) · face AI{' '}
+          {view.faceId} · last check{' '}
+          {view.driver.checkDistance != null ? view.driver.checkDistance.toFixed(3) : '--'} (switch &gt;{' '}
+          {FACE_ID_SWITCH_DIST})
         </span>
       )}
       {view.cutoffs && (
         <span className="col-span-3">
           eye shut &lt; {view.cutoffs.earClosed.toFixed(3)} · yawn &gt; {view.cutoffs.yawnMar.toFixed(2)} ·
           open eye today {view.cutoffs.todayEarOpen.toFixed(3)}
-          {view.cutoffs.usualEarOpen != null
-            ? ` usual ${view.cutoffs.usualEarOpen.toFixed(3)}${view.cutoffs.adjusted ? ' (adjusted)' : ''}`
-            : ` (learning ${view.cutoffs.trips}/${learning().cutoffTrips} trips)`}
+          {view.cutoffs.source === 'saved'
+            ? ` saved calibration, ${view.cutoffs.learnedMin ?? 0}/60 min learned`
+            : view.cutoffs.usualEarOpen != null
+              ? ` usual ${view.cutoffs.usualEarOpen.toFixed(3)}${view.cutoffs.adjusted ? ' (adjusted)' : ''}`
+              : ` (learning ${view.cutoffs.trips}/${learning().cutoffTrips} trips)`}
         </span>
       )}
       <IntelDebug view={view} />

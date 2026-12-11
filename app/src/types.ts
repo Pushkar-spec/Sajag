@@ -214,6 +214,29 @@ export interface PersonalBaselineProfile {
    * capped). From the 5th trip they keep a new calibration near the usual (faceCutoffs.ts).
    */
   calibrationHistory?: { version: 1; earOpen: number[]; marClosed: number[] };
+  /**
+   * Face code (128 numbers from the face recognition network, averaged over trips; `n` capped).
+   * Stays on this phone like the rest of the profile: never uploaded (AGENTS.md privacy rules).
+   */
+  faceDescriptor?: { version: 1; v: number[]; n: number };
+  /** Eye and mouth calibration a recognised driver starts with instead of the 10 s calibration. */
+  savedCalibration?: SavedCalibration;
+}
+
+/** A driver's stored calibration, refined during their first hour of driving (driverId.ts). */
+export interface SavedCalibration {
+  version: 1;
+  earOpen: number;
+  earClosedThreshold: number;
+  marClosed: number;
+  /** Personal eye-model threshold from the calibration (null = model not used for this driver). */
+  eyeModelThreshold: number | null;
+  /** The first 10 s calibration: refinements stay within a band around it. */
+  baseEarOpen: number;
+  baseMarClosed: number;
+  /** Driving time learned into it so far (refinement stops at CAL_REFINE_MAX_MS). */
+  learnedMs: number;
+  updatedAt: string;
 }
 
 export interface PersonalDeviation {

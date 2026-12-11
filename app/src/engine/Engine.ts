@@ -298,12 +298,22 @@ export class Engine {
    * New eye and yawn cut-offs mid-trip (the driver was corrected, so their usual values apply).
    * Only the face measurement fields are taken; the phone mount and axis stay as calibrated.
    */
-  setCalibration(p: CalibrationProfile) {
+  setCalibration(p: CalibrationProfile, opts: { newDriver?: boolean } = {}) {
     this.deps.profile = {
       ...this.deps.profile,
       earOpen: p.earOpen,
       earClosedThreshold: p.earClosedThreshold,
       marClosed: p.marClosed,
+      // Another person sits differently and has their own eye-model threshold; the phone mount
+      // (gravity, forward axis) is unchanged.
+      ...(opts.newDriver
+        ? {
+            neutralYawDeg: p.neutralYawDeg,
+            neutralPitchDeg: p.neutralPitchDeg,
+            neutralRollDeg: p.neutralRollDeg,
+            eyeModelThreshold: p.eyeModelThreshold,
+          }
+        : {}),
     };
   }
 

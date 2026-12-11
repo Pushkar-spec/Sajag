@@ -43,14 +43,27 @@ export function validateProfile(x: unknown): PersonalBaselineProfile | null {
     const f = p.faceSignature as Record<string, unknown>;
     if (f.version !== 1 || !isNum(f.n) || !Array.isArray(f.v) || !f.v.every(isNum)) return null;
   }
+  let out = x as PersonalBaselineProfile;
   if (p.calibrationHistory != null) {
     // A broken history only loses the history, never the driver.
     const h = p.calibrationHistory as Record<string, unknown>;
     const ok = (v: unknown) => Array.isArray(v) && v.every(isNum);
     if (h.version !== 1 || !ok(h.earOpen) || !ok(h.marClosed))
-      return { ...(x as PersonalBaselineProfile), calibrationHistory: undefined };
+      out = { ...out, calibrationHistory: undefined };
   }
-  return x as PersonalBaselineProfile;
+  // A broken face code or saved calibration only loses that part, never the driver.
+  if (p.faceDescriptor != null) {
+    const f = p.faceDescriptor as Record<string, unknown>;
+    if (f.version !== 1 || !isNum(f.n) || !Array.isArray(f.v) || f.v.length !== 128 || !f.v.every(isNum))
+      out = { ...out, faceDescriptor: undefined };
+  }
+  if (p.savedCalibration != null) {
+    const c = p.savedCalibration as Record<string, unknown>;
+    const nums = ['earOpen', 'earClosedThreshold', 'marClosed', 'baseEarOpen', 'baseMarClosed', 'learnedMs'];
+    if (c.version !== 1 || !nums.every((k) => isNum(c[k])) || !isNumOrNull(c.eyeModelThreshold))
+      out = { ...out, savedCalibration: undefined };
+  }
+  return out;
 }
 
 export async function listBaselines(): Promise<PersonalBaselineProfile[]> {

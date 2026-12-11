@@ -4,7 +4,7 @@
  * stays immediate, the trend can only add a soft prompt, and a crashing capability falls back.
  */
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_FLAGS, type SajagFeatureFlags } from '../../config/intelligence';
+import { FLAGS_OFF, type SajagFeatureFlags } from '../../config/intelligence';
 import { Engine } from '../../engine/Engine';
 import { createProfile, mergeTrip } from '../../personalization/baselineEngine';
 import type { CalibrationProfile, FaceFeatures, PersonalBaselineProfile } from '../../types';
@@ -103,9 +103,9 @@ const microsleeps: Scenario = (e, t) => {
 describe('advanced intelligence: safety contract in the engine', () => {
   for (const [name, flags] of [
     ['all on', ALL_ON],
-    ['baseline only', { ...DEFAULT_FLAGS, personalizedBaseline: true }],
-    ['trend only', { ...DEFAULT_FLAGS, fatigueTrendPrediction: true }],
-    ['context only', { ...DEFAULT_FLAGS, contextAwareRisk: true }],
+    ['baseline only', { ...FLAGS_OFF, personalizedBaseline: true }],
+    ['trend only', { ...FLAGS_OFF, fatigueTrendPrediction: true }],
+    ['context only', { ...FLAGS_OFF, contextAwareRisk: true }],
   ] as const) {
     it(`level and risk timeline identical to the existing engine (${name})`, () => {
       const off = run(microsleeps, 90_000, null);
@@ -120,7 +120,7 @@ describe('advanced intelligence: safety contract in the engine', () => {
   it('night clock: the context engine gives the same risk as the existing night factor', () => {
     const night = (t: number) => new Date(2026, 11, 10, 23, 0, 0, t);
     const off = run(microsleeps, 40_000, null, night);
-    const on = run(microsleeps, 40_000, { ...DEFAULT_FLAGS, contextAwareRisk: true }, night);
+    const on = run(microsleeps, 40_000, { ...FLAGS_OFF, contextAwareRisk: true }, night);
     expect(on.risks).toEqual(off.risks);
     expect(
       on.e.snapshot().intelligence?.context?.result.adjustments.find((a) => a.factor === 'night_time')
@@ -186,7 +186,7 @@ describe('advanced intelligence: safety contract in the engine', () => {
         microsleeps(e, t);
       },
       40_000,
-      { ...DEFAULT_FLAGS, contextAwareRisk: true },
+      { ...FLAGS_OFF, contextAwareRisk: true },
     );
     expect(on.levels).toEqual(off.levels);
     expect(on.risks).toEqual(off.risks);

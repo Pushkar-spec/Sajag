@@ -216,6 +216,15 @@ describe('stored profile validation', () => {
     expect(validateProfile({ ...p, schemaVersion: 2 })).toBeNull();
     expect(validateProfile({ ...p, samples: { open_eye_ear: [0.3, 'x'] } })).toBeNull();
     expect(validateProfile({ ...p, metrics: { not_a_metric: p.metrics.open_eye_ear } })).toBeNull();
+    // A broken calibration history loses only the history, never the driver.
+    const h = { version: 1, earOpen: [0.2, 0.21], marClosed: [0.08, 0.09] };
+    expect(validateProfile({ ...p, calibrationHistory: h })?.calibrationHistory).toEqual(h);
+    const broken = validateProfile({
+      ...p,
+      calibrationHistory: { version: 1, earOpen: ['x'], marClosed: [] },
+    });
+    expect(broken).not.toBeNull();
+    expect(broken?.calibrationHistory).toBeUndefined();
     expect(validateProfile(null)).toBeNull();
   });
 });

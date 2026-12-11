@@ -6,9 +6,7 @@
  * Missing data stays missing: a window without enough face coverage yields null features,
  * never zeros.
  */
-import { intelligenceConfig } from '../config/intelligence';
-
-const C = intelligenceConfig.fatigueTrend;
+import { trendLongWindowMs } from '../config/learning';
 
 export interface TrendTick {
   t: number;
@@ -81,7 +79,7 @@ export class TrendWindows {
   }
 
   private prune(t: number) {
-    const from = t - C.longWindowMs;
+    const from = t - trendLongWindowMs();
     while (this.ticks.length && this.ticks[0].t < from) this.ticks.shift();
     while (this.events.length && this.events[0].t < from) this.events.shift();
     while (this.blinks.length && this.blinks[0].t < from) this.blinks.shift();

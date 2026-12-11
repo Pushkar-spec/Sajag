@@ -79,6 +79,12 @@ export class AlertLadder {
   private levelBeforeSos: AlertLevel = 0;
   private lastL1CueT = -Infinity;
 
+  /**
+   * `sos: false`: the ladder never starts the SOS countdown itself (no L4). Used by the engine
+   * since the five warning modes (warningModes.ts) own the SOS path; the default keeps L4.
+   */
+  constructor(private readonly opts: { sos?: boolean } = {}) {}
+
   private cooled(level: number, t: number) {
     return (this.cooldownUntil[level] ?? -Infinity) > t;
   }
@@ -94,6 +100,7 @@ export class AlertLadder {
   }
 
   private startCountdown(t: number, out: LadderAction[]) {
+    if (this.opts.sos === false) return;
     if (this.countdownEndsAt != null || this.sosSent) return;
     this.levelBeforeSos = this.level === 4 ? this.levelBeforeSos : this.level;
     const from = this.level;
@@ -113,7 +120,7 @@ export class AlertLadder {
     if (i.newMicrosleep) {
       this.microsleeps = this.microsleeps.filter((m) => t - m <= T.L4_SECOND_MICROSLEEP_WINDOW_MS);
       this.microsleeps.push(t);
-      if (this.microsleeps.length >= 2 && !parked) {
+      if (this.microsleeps.length >= 2 && !parked && this.opts.sos !== false) {
         this.startCountdown(t, out);
         return out;
       }
@@ -166,7 +173,7 @@ export class AlertLadder {
       if (target >= 2 && from < 2) {
         this.alarmEntries = this.alarmEntries.filter((x) => t - x <= T.L4_ALARMS_WINDOW_MS);
         this.alarmEntries.push(t);
-        if (this.alarmEntries.length >= T.L4_ALARMS_COUNT && !parked) {
+        if (this.alarmEntries.length >= T.L4_ALARMS_COUNT && !parked && this.opts.sos !== false) {
           this.startCountdown(t, out);
           return out;
         }

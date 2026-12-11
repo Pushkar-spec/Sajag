@@ -12,6 +12,7 @@
  * - adaptive alerts live in the Alert Manager (delivery only).
  */
 import { intelligenceConfig, type SajagFeatureFlags } from '../config/intelligence';
+import { trendShortWindowMs } from '../config/learning';
 import * as T from '../config/thresholds';
 import { buildContext, ContinuityTracker, type ContextInputs } from '../context/contextProvider';
 import { evaluateContext, type ContextResult } from '../context/contextEngine';
@@ -74,7 +75,7 @@ export class IntelligenceHub {
   private startT: number | null = null;
 
   constructor(
-    private readonly deps: IntelligenceDeps,
+    private deps: IntelligenceDeps,
     private readonly calibration: CalibrationProfile,
     private readonly replay: boolean,
     private readonly wallClock: (t: number) => Date,
@@ -82,6 +83,16 @@ export class IntelligenceHub {
     this.flags = { ...deps.flags };
     if (this.flags.personalizedBaseline && deps.baseline) this.collector = new TripCollector(calibration);
     if (this.flags.fatigueTrendPrediction) this.trend = new FatigueTrendEngine();
+  }
+
+  /**
+   * The driver was corrected during the trip ("Not me"): compare with, and learn into, another
+   * profile, or (null) none at all.
+   */
+  setBaseline(baseline: PersonalBaselineProfile | null) {
+    this.deps = { ...this.deps, baseline, driverConfirmed: baseline != null };
+    if (this.flags.personalizedBaseline && baseline && !this.collector && !this.replay)
+      this.collector = new TripCollector(this.calibration);
   }
 
   /** Runs f; on error switches the capability off for this trip and returns the fallback. */
@@ -248,7 +259,7 @@ export class IntelligenceHub {
   /** Optional personal evidence: recent median blink length vs this driver's active baseline. */
   private liveBlinkZ(t: number, now: Date): number | null {
     if (!this.flags.personalizedBaseline || !this.trend) return null;
-    const recent = this.trend.windows.blinks.filter((b) => b.t > t - TR.shortWindowMs).map((b) => b.ms);
+    const recent = this.trend.windows.blinks.filter((b) => b.t > t - trendShortWindowMs()).map((b) => b.ms);
     if (recent.length < 10) return null;
     return liveZ(this.deps.baseline, 'blink_duration_ms', trimmedMean(recent), recent.length, now);
   }

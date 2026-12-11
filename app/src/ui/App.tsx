@@ -94,6 +94,7 @@ export default function App() {
           source={route.source}
           settings={settings!}
           driver={route.driver}
+          onSettings={(s) => void save(s)}
           onEnd={(summary, report, intelligence) =>
             setRoute(summary ? { name: 'summary', summary, report, intelligence } : { name: 'home' })
           }

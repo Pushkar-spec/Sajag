@@ -3,38 +3,58 @@
  * large I'M OK button (≥ 25% of the screen height). Full-screen red at L2+, SOS countdown at L4.
  */
 import { useEffect, useRef, useState } from 'react';
-import { DriveSession, type SessionView } from '../engine/DriveSession';
+import { DriveSession, type DriverView, type SessionView } from '../engine/DriveSession';
+import { SIGNATURE } from '../personalization/faceSignature';
 import { download } from '../sources/SessionRecorder';
 import { EVENT_LABELS } from '../config/i18n';
-import { NO_FACE_WARN_MOVING_MS } from '../config/thresholds';
+import { FACE_ID_MATCH_DIST, FACE_ID_SWITCH_DIST, NO_FACE_WARN_MOVING_MS } from '../config/thresholds';
 import type { Settings } from '../sync/db';
 import type { SignalSource } from '../sources/SampleBus';
 import type { ReplaySource } from '../sources/ReplaySource';
+import type { LiveSource } from '../sources/LiveSource';
 import type { TripSummary } from '../types';
+import type { WarningMode } from '../alerts/warningModes';
 import { resolveFlags } from '../config/intelligence';
+import { learning } from '../config/learning';
 import type { TripIntelligence } from '../intelligence/tripIntelligence';
 import type { DriverChoice } from './Home';
 import { Gauge } from './Gauge';
 import { sendSos, syncNow } from '../sync/cloud';
 
-const LEVEL_UI = [
-  { label: 'Monitoring', bg: 'bg-slate-900', ring: '#22c55e' },
-  { label: 'Stay alert', bg: 'bg-amber-950', ring: '#f59e0b' },
-  { label: 'WAKE UP', bg: 'bg-red-700', ring: '#ef4444' },
-  { label: 'TAKE A BREAK', bg: 'bg-red-800', ring: '#ef4444' },
-  { label: 'SOS', bg: 'bg-red-900', ring: '#ef4444' },
-];
+/** Screen per warning mode (alerts/warningModes.ts): what the driver sees. */
+const MODE_UI: Record<WarningMode, { label: string; bg: string; ring: string }> = {
+  none: { label: 'Monitoring', bg: 'bg-slate-900', ring: '#22c55e' },
+  low: { label: 'Heads up', bg: 'bg-slate-900', ring: '#facc15' },
+  mid: { label: 'STAY ALERT', bg: 'bg-amber-900', ring: '#f59e0b' },
+  fatigue: { label: 'TAKE A BREAK', bg: 'bg-orange-950', ring: '#f97316' },
+  high: { label: 'WAKE UP', bg: 'bg-red-700', ring: '#ef4444' },
+  sos: { label: 'SOS', bg: 'bg-red-900', ring: '#ef4444' },
+};
+
+/** One line on screen for the cause of the current warning. */
+function warningText(mode: WarningMode, reason: string | null): string {
+  if (reason === 'eyes_closed') return mode === 'mid' ? 'Eyes closing: stay alert' : 'Eyes closed: wake up!';
+  if (reason === 'no_response') return 'No response: alerting your contacts';
+  if (reason === 'fatigue') return 'You seem tired: take a break soon';
+  if (reason === 'look_away') return 'Eyes on the road';
+  if (reason === 'speeding') return 'Speeding: slow down';
+  if (reason === 'risk') return 'Risk rising: stay alert';
+  return reason ? (EVENT_LABELS[reason] ?? reason) : '';
+}
 
 export function DriveScreen({
   source,
   settings,
   driver,
   onEnd,
+  onSettings,
 }: {
   source: SignalSource;
   settings: Settings;
   driver: DriverChoice;
   onEnd: (s: TripSummary | null, report?: unknown, intelligence?: TripIntelligence | null) => void;
+  /** Saves a settings change made on this screen (demo speed). */
+  onSettings?: (s: Settings) => void;
 }) {
   const [view, setView] = useState<SessionView | null>(null);
   const [now, setNow] = useState(performance.now());
@@ -46,6 +66,8 @@ export function DriveScreen({
   useEffect(() => {
     const s = new DriveSession({
       source,
+      ownerName: settings.driverName,
+      learning: settings.learning,
       language: settings.language,
       onView: setView,
       onSos: (state, tripId, pos) => {
@@ -60,8 +82,8 @@ export function DriveScreen({
         flags: resolveFlags(settings.intelligence),
         baselineProfileId: driver.baselineProfileId,
         driverConfirmed: driver.driverConfirmed,
-        l1Voice: settings.l1Voice !== false,
-        l1Haptic: !!settings.l1Haptic,
+        l1Voice: true,
+        l1Haptic: true,
       },
     });
     session.current = s;
@@ -134,8 +156,10 @@ export function DriveScreen({
   }
 
   const snap = view.snapshot;
-  const level = snap?.level ?? 0;
-  const ui = LEVEL_UI[level];
+  const warning = snap?.warning ?? null;
+  const mode: WarningMode = warning?.mode ?? 'none';
+  const ui = MODE_UI[mode];
+  const alarm = mode === 'high' || mode === 'sos';
   const countdown =
     snap?.countdownEndsAt != null ? Math.max(0, Math.ceil((snap.countdownEndsAt - snap.t) / 1000)) : null;
   const debug = settings.showDebug;
@@ -158,27 +182,44 @@ export function DriveScreen({
   return (
     <div className={`flex h-full flex-col ${ui.bg} transition-colors`}>
       {/* Top bar */}
-      <div className="flex items-center justify-between gap-2 p-3 text-xs">
+      <div className="mx-auto flex w-full max-w-xl items-center justify-between gap-2 p-3 text-xs">
         <div className="flex items-center gap-2">
-          <span className="rounded bg-slate-700 px-2 py-1" title="Rules only: ML models not loaded yet">
-            {snap?.mode === 'full' ? 'AI mode' : 'Basic mode'}
-          </span>
+          <ModeTag view={view} />
           {source.kind === 'replay' && <span className="rounded bg-indigo-700 px-2 py-1">REPLAY</span>}
-          {settings.simulatedSpeedKmh != null && source.kind === 'live' && (
-            <span className="rounded bg-fuchsia-700 px-2 py-1">
-              SIMULATED {settings.simulatedSpeedKmh} km/h
-            </span>
+          {source.kind === 'live' && (
+            <DemoSpeed
+              value={(source as LiveSource).simulatedSpeedKmh}
+              onChange={(kmh) => {
+                (source as LiveSource).setSimulatedSpeed(kmh);
+                onSettings?.({ ...settings, simulatedSpeedKmh: kmh });
+              }}
+            />
           )}
           {view.recording && <span className="animate-pulse rounded bg-red-600 px-2 py-1">● REC</span>}
         </div>
-        <span className="text-slate-300">{view.fps.toFixed(0)} fps</span>
+        <div className="flex items-center gap-2">
+          {source.kind === 'live' && (
+            <DriverChip
+              driver={view.driver}
+              calibrating={view.phase !== 'driving'}
+              onChoose={(c) => session.current?.setDriver(c)}
+            />
+          )}
+          <span className="text-slate-300">{view.fps.toFixed(0)} fps</span>
+        </div>
       </div>
 
       {view.phase === 'calibrating' ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center">
           <div ref={previewRef} className="h-48 w-36 overflow-hidden rounded-xl bg-black" />
-          <h2 className="text-2xl font-bold">Calibrating…</h2>
-          <p className="text-slate-300">Car still, look at the road ahead for 10 seconds.</p>
+          <h2 className="text-2xl font-bold">
+            {view.calibStage === 'recognising' ? 'Recognising driver…' : 'Calibrating…'}
+          </h2>
+          <p className="text-slate-300">
+            {view.calibStage === 'recognising'
+              ? 'Look at the road ahead. Known drivers start in about 2 seconds.'
+              : 'New face: car still, look at the road ahead for 10 seconds.'}
+          </p>
           <div className="h-3 w-64 overflow-hidden rounded-full bg-slate-700">
             <div
               className="h-full bg-emerald-400 transition-all"
@@ -191,7 +232,7 @@ export function DriveScreen({
           {view.calibHint && <p className="rounded bg-amber-900/60 p-2 text-amber-200">{view.calibHint}</p>}
         </div>
       ) : (
-        <div className="flex flex-1 flex-col items-center gap-3 overflow-hidden px-4">
+        <div className="mx-auto flex min-h-0 w-full max-w-xl flex-1 flex-col items-center gap-3 overflow-y-auto px-4 pb-2">
           <div className="relative">
             <Gauge value={snap?.risk ?? 0} color={ui.ring} label={ui.label} />
             <div
@@ -199,6 +240,19 @@ export function DriveScreen({
               className="absolute -right-16 top-0 h-24 w-16 overflow-hidden rounded-lg bg-black opacity-80"
             />
           </div>
+          {mode !== 'none' && warning?.reason && (
+            <div
+              className={`w-full rounded-xl text-center font-semibold ${
+                mode === 'low'
+                  ? 'bg-yellow-400/20 px-3 py-1 text-sm text-yellow-100'
+                  : alarm
+                    ? 'bg-white px-4 py-3 text-2xl text-red-700'
+                    : 'bg-black/40 px-4 py-2 text-lg'
+              }`}
+            >
+              {warningText(mode, warning.reason)}
+            </div>
+          )}
           {(snap?.noFaceMs ?? 0) >= NO_FACE_WARN_MOVING_MS && (
             <div className="w-full rounded-xl bg-amber-500/90 px-4 py-2 text-center font-semibold text-slate-900">
               Can&apos;t see your face. Look at the road and check the camera.
@@ -275,19 +329,21 @@ export function DriveScreen({
           {!view.motionSeen && source.kind === 'live' && (
             <p className="text-xs text-amber-300">No motion sensor data yet: driving events are off.</p>
           )}
-          {view.calibWarnings.map((w) => (
-            <p key={w} className="text-xs text-amber-300">
-              {w}
-            </p>
-          ))}
+          {view.calibWarnings
+            .filter((w) => view.motionSeen || !w.startsWith('No motion sensor'))
+            .map((w) => (
+              <p key={w} className="text-xs text-amber-300">
+                {w}
+              </p>
+            ))}
           {debug && <DebugPanel view={view} />}
         </div>
       )}
 
       {/* I'M OK: ≥ 25% of screen height, always reachable */}
       <button
-        className={`mx-3 rounded-3xl text-4xl font-black tracking-wide ${
-          level >= 2 ? 'bg-white text-red-700' : 'bg-emerald-500 text-slate-900'
+        className={`mx-3 rounded-3xl text-4xl font-black tracking-wide sm:mx-auto sm:w-full sm:max-w-xl ${
+          alarm ? 'bg-white text-red-700' : 'bg-emerald-500 text-slate-900'
         }`}
         style={{ minHeight: '26vh' }}
         onClick={() => session.current?.imOk()}
@@ -295,7 +351,7 @@ export function DriveScreen({
         I&apos;M OK
       </button>
 
-      <div className="flex items-center justify-between gap-2 p-3 text-sm">
+      <div className="mx-auto flex w-full max-w-xl items-center justify-between gap-2 p-3 text-sm">
         <button className="rounded-lg bg-slate-700 px-4 py-2" onClick={end}>
           End trip
         </button>
@@ -364,6 +420,28 @@ function DebugPanel({ view }: { view: SessionView }) {
         {view.eyeModel.threshold != null ? ` ≥${view.eyeModel.threshold.toFixed(2)}` : ' (rules only)'}
         {view.eyeModel.latencyMs ? ` ${view.eyeModel.latencyMs} ms` : ''}
       </span>
+      {view.driver && (
+        <span className="col-span-3">
+          driver {view.driver.how} {view.driver.name ?? '-'} nearest{' '}
+          {view.driver.by === 'shape' ? 'shape' : 'face code'}{' '}
+          {view.driver.distance != null ? view.driver.distance.toFixed(3) : '--'} (match ≤{' '}
+          {view.driver.by === 'shape' ? SIGNATURE.matchThreshold : FACE_ID_MATCH_DIST}) · face AI{' '}
+          {view.faceId} · last check{' '}
+          {view.driver.checkDistance != null ? view.driver.checkDistance.toFixed(3) : '--'} (switch &gt;{' '}
+          {FACE_ID_SWITCH_DIST})
+        </span>
+      )}
+      {view.cutoffs && (
+        <span className="col-span-3">
+          eye shut &lt; {view.cutoffs.earClosed.toFixed(3)} · yawn &gt; {view.cutoffs.yawnMar.toFixed(2)} ·
+          open eye today {view.cutoffs.todayEarOpen.toFixed(3)}
+          {view.cutoffs.source === 'saved'
+            ? ` saved calibration, ${view.cutoffs.learnedMin ?? 0}/60 min learned`
+            : view.cutoffs.usualEarOpen != null
+              ? ` usual ${view.cutoffs.usualEarOpen.toFixed(3)}${view.cutoffs.adjusted ? ' (adjusted)' : ''}`
+              : ` (learning ${view.cutoffs.trips}/${learning().cutoffTrips} trips)`}
+        </span>
+      )}
       <IntelDebug view={view} />
     </div>
   );
@@ -403,5 +481,115 @@ function IntelDebug({ view }: { view: SessionView }) {
         <span className="col-span-3 text-red-300">intel errors: {JSON.stringify(i.errors)}</span>
       )}
     </>
+  );
+}
+
+const DRIVER_HOW: Record<DriverView['how'], string> = {
+  recognised: 'recognised',
+  enrolled: 'face saved',
+  new: 'new driver',
+  fallback: 'face not measured',
+  chosen: 'chosen',
+  none: 'not learning',
+};
+
+/**
+ * Current driver, always visible in the top bar. Picked automatically (face proportions, no
+ * question); tapping the name only offers a correction if the app got it wrong.
+ */
+function DriverChip({
+  driver,
+  calibrating,
+  onChoose,
+}: {
+  driver: DriverView | null;
+  calibrating: boolean;
+  onChoose: (c: string | 'new' | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  if (!driver) {
+    return calibrating ? <span className="rounded bg-slate-700 px-2 py-1">Recognising driver…</span> : null;
+  }
+  const pick = (c: string | 'new' | null) => {
+    onChoose(c);
+    setOpen(false);
+  };
+  return (
+    <div className="relative">
+      <button
+        className="rounded bg-emerald-700 px-2 py-1 font-semibold"
+        onClick={() => setOpen(!open)}
+        title="Tap if this is not you"
+      >
+        {driver.name ?? 'Unknown driver'}
+        <span className="ml-1 font-normal text-emerald-200">· {DRIVER_HOW[driver.how]}</span>
+      </button>
+      {open && (
+        <div className="absolute right-0 z-50 mt-1 flex w-56 flex-col gap-1 rounded-lg bg-slate-800 p-2 shadow-xl">
+          <span className="text-slate-400">Not {driver.name ?? 'this driver'}? Choose:</span>
+          {driver.others.map((o) => (
+            <button
+              key={o.profileId}
+              className="rounded bg-slate-700 px-2 py-1 text-left"
+              onClick={() => pick(o.profileId)}
+            >
+              {o.name}
+            </button>
+          ))}
+          <button className="rounded bg-slate-700 px-2 py-1 text-left" onClick={() => pick('new')}>
+            + New driver
+          </button>
+          <button className="rounded bg-slate-700 px-2 py-1 text-left" onClick={() => pick(null)}>
+            Don&apos;t learn this trip
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Parked-demo speed, changeable during the trip (replaces GPS speed; "GPS" = real speed). */
+function DemoSpeed({ value, onChange }: { value: number | null; onChange: (kmh: number | null) => void }) {
+  return (
+    <label
+      className={`flex items-center gap-1 rounded px-2 py-1 ${value != null ? 'bg-fuchsia-700' : 'bg-slate-700'}`}
+      title="Demo only: replaces GPS speed. Use GPS for real drives."
+    >
+      <span>{value != null ? 'SIMULATED' : 'Speed'}</span>
+      <select
+        aria-label="Demo speed"
+        className="rounded bg-black/30 px-1"
+        value={value ?? ''}
+        onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))}
+      >
+        <option value="">GPS</option>
+        <option value="0">0 km/h</option>
+        <option value="30">30 km/h</option>
+        <option value="50">50 km/h</option>
+        <option value="80">80 km/h</option>
+      </select>
+    </label>
+  );
+}
+
+/**
+ * What is judging the driver right now. Driver learning (baseline, trend, context, adaptive
+ * alerts, face recognition) is always on; the AI eye check joins when its model is ready by the
+ * end of calibration and accepted the driver's open eyes.
+ */
+function ModeTag({ view }: { view: SessionView }) {
+  const m = view.eyeModel;
+  const aiOn = m.status === 'ready' && m.threshold != null;
+  const loading = m.status === 'loading' && view.phase !== 'driving';
+  const label = aiOn ? 'AI mode' : loading ? 'AI loading…' : 'Basic mode';
+  const title = aiOn
+    ? 'Face rules + AI eye check + personal learning'
+    : loading
+      ? 'Loading the AI eye check'
+      : 'Face rules + personal learning (AI eye check not used this trip)';
+  return (
+    <span className={`rounded px-2 py-1 ${aiOn ? 'bg-emerald-700' : 'bg-slate-700'}`} title={title}>
+      {label}
+    </span>
   );
 }

@@ -118,11 +118,7 @@ export function finishCalibration(
     profile: {
       createdAt: now.toISOString(),
       earOpen,
-      earClosedThreshold: clamp(
-        T.CALIBRATION_EAR_CLOSED_RATIO * earOpen,
-        T.CALIBRATION_EAR_CLOSED_MIN,
-        T.CALIBRATION_EAR_CLOSED_MAX,
-      ),
+      earClosedThreshold: closedEyeThreshold(earOpen),
       marClosed: median(faces.map((f) => f.mar)),
       neutralYawDeg: median(faces.map((f) => f.yawDeg)),
       neutralPitchDeg: median(faces.map((f) => f.pitchDeg)),
@@ -133,4 +129,16 @@ export function finishCalibration(
       quality: 'good',
     },
   };
+}
+
+/**
+ * Closed-eye cut-off for an open-eye EAR: a fixed share of the driver's own open eye, so narrow
+ * and wide eyes are judged alike. The floor and ceiling only catch a broken measurement.
+ */
+export function closedEyeThreshold(earOpen: number): number {
+  return clamp(
+    T.CALIBRATION_EAR_CLOSED_RATIO * earOpen,
+    T.CALIBRATION_EAR_CLOSED_MIN,
+    T.CALIBRATION_EAR_CLOSED_MAX,
+  );
 }

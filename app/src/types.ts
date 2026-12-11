@@ -66,6 +66,8 @@ export interface FaceFeatures {
   rollDeg: number;
   pEyesClosed: number | null;
   pYawn: number | null;
+  /** Face proportions (personalization/faceSignature.ts); only filled during calibration. */
+  shape?: number[];
 }
 
 // ---------- Events ----------
@@ -182,7 +184,7 @@ export type BaselineStatus = 'collecting' | 'provisional' | 'active' | 'stale' |
 export interface PersonalBaselineProfile {
   schemaVersion: 1;
   profileId: string;
-  /** Local pseudonymous id ("Driver 1"); never a real name. */
+  /** Display name: the phone owner's name for the first driver, else "Driver N"; editable in Settings. */
   driverLocalId: string;
   createdAt: string;
   updatedAt: string;
@@ -202,6 +204,39 @@ export interface PersonalBaselineProfile {
   /** Gravity direction of the phone mount the motion metrics were learned with. */
   mountGravity: Vec3 | null;
   qualityNotes: string[];
+  /**
+   * Face proportions measured during calibration (ratios of landmark distances: numbers only, no
+   * image), used to recognise this driver on later trips. `n` = trips averaged (capped).
+   */
+  faceSignature?: { version: 1; v: number[]; n: number };
+  /**
+   * Open-eye EAR and resting mouth ratio from this driver's last trip calibrations (newest last,
+   * capped). From the 5th trip they keep a new calibration near the usual (faceCutoffs.ts).
+   */
+  calibrationHistory?: { version: 1; earOpen: number[]; marClosed: number[] };
+  /**
+   * Face code (128 numbers from the face recognition network, averaged over trips; `n` capped).
+   * Stays on this phone like the rest of the profile: never uploaded (AGENTS.md privacy rules).
+   */
+  faceDescriptor?: { version: 1; v: number[]; n: number };
+  /** Eye and mouth calibration a recognised driver starts with instead of the 10 s calibration. */
+  savedCalibration?: SavedCalibration;
+}
+
+/** A driver's stored calibration, refined during their first hour of driving (driverId.ts). */
+export interface SavedCalibration {
+  version: 1;
+  earOpen: number;
+  earClosedThreshold: number;
+  marClosed: number;
+  /** Personal eye-model threshold from the calibration (null = model not used for this driver). */
+  eyeModelThreshold: number | null;
+  /** The first 10 s calibration: refinements stay within a band around it. */
+  baseEarOpen: number;
+  baseMarClosed: number;
+  /** Driving time learned into it so far (refinement stops at CAL_REFINE_MAX_MS). */
+  learnedMs: number;
+  updatedAt: string;
 }
 
 export interface PersonalDeviation {

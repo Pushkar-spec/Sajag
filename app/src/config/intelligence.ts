@@ -16,7 +16,7 @@
  *   z 2 → 2.5. Still not validated on real drives.
  */
 
-/** Appendix A: each capability can be switched off on its own. All default to off. */
+/** Appendix A capabilities. Always on since 11 Dec 2026 (see DEFAULT_FLAGS); the hub can still switch one off for a trip if it fails. */
 export interface SajagFeatureFlags {
   personalizedBaseline: boolean;
   fatigueTrendPrediction: boolean;
@@ -25,11 +25,20 @@ export interface SajagFeatureFlags {
 }
 
 /** Production default: everything off until its acceptance gates pass (spec Appendix A). */
-export const DEFAULT_FLAGS: SajagFeatureFlags = {
+/** Everything off: the app as it was before the advanced layer (tests compare against this). */
+export const FLAGS_OFF: SajagFeatureFlags = {
   personalizedBaseline: false,
   fatigueTrendPrediction: false,
   contextAwareRisk: false,
   adaptiveAlertDelivery: false,
+};
+
+/** Since 11 Dec 2026 (Patil): all four features are always on, with no switches in Settings. */
+export const DEFAULT_FLAGS: SajagFeatureFlags = {
+  personalizedBaseline: true,
+  fatigueTrendPrediction: true,
+  contextAwareRisk: true,
+  adaptiveAlertDelivery: true,
 };
 
 export const intelligenceConfig = {
@@ -71,6 +80,18 @@ export const intelligenceConfig = {
     /** Blinks shorter than this are landmark noise, not blinks. */
     minBlinkMs: 60,
     requireDriverConfirmation: true,
+    /**
+     * Per-driver eye and yawn cut-offs (Patil's choice, 11 Dec 2026). Each trip's calibration
+     * (open-eye EAR, resting mouth ratio) is remembered for the driver; from this many stored
+     * trips on, a new calibration is kept near the driver's usual values, so one poor calibration
+     * (tired, glare, looking down) cannot set a wrong cut-off. Never changes a time limit.
+     */
+    cutoffMinTrips: 5,
+    cutoffMaxTrips: 10,
+    /** Today's open-eye EAR may differ from the driver's usual by at most ± this fraction. */
+    cutoffEarBand: 0.15,
+    /** Today's resting mouth ratio may differ from the usual by at most ± this (absolute). */
+    cutoffMarBand: 0.05,
   },
   fatigueTrend: {
     shortWindowMs: 5 * 60_000,
@@ -159,8 +180,9 @@ export const intelligenceConfig = {
 } as const;
 
 /** Stored (possibly partial or missing) flags → a full set; unknown or missing = off. */
-export function resolveFlags(stored: Partial<SajagFeatureFlags> | undefined | null): SajagFeatureFlags {
-  const out = { ...DEFAULT_FLAGS };
-  for (const k of Object.keys(DEFAULT_FLAGS) as (keyof SajagFeatureFlags)[]) out[k] = stored?.[k] === true;
-  return out;
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- kept for callers passing stored settings
+export function resolveFlags(_stored?: Partial<SajagFeatureFlags> | null): SajagFeatureFlags {
+  // Switches stored by older builds are ignored: the features are always on. A feature that
+  // fails during a trip is still switched off for that trip by the IntelligenceHub guard.
+  return { ...DEFAULT_FLAGS };
 }

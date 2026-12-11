@@ -7,6 +7,7 @@ import { FaceLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
 import type { FaceFeatures } from '../../types';
 import type { EyeStateModel } from './EyeStateModel';
 import { ear, headPoseFromMatrix, mar } from './features';
+import { shapeVector } from '../../personalization/faceSignature';
 
 export class FaceTracker {
   private lm: FaceLandmarker | null = null;
@@ -15,6 +16,10 @@ export class FaceTracker {
   delegate: 'GPU' | 'CPU' = 'GPU';
   /** Optional eye-state model (second opinion on eye closure); null = rules only. */
   eyeModel: EyeStateModel | null = null;
+  /** Also return the face proportions used to recognise the driver (live trips). */
+  collectShape = false;
+  /** Landmarks of the last processed frame (in memory only, for the face code); null = no face. */
+  lastLandmarks: { x: number; y: number; z: number }[] | null = null;
 
   async init(): Promise<void> {
     const base = import.meta.env.BASE_URL;
@@ -54,6 +59,7 @@ export class FaceTracker {
     while (this.frameTimes.length && this.frameTimes[0] < now - 2000) this.frameTimes.shift();
 
     const pts = res.faceLandmarks?.[0];
+    this.lastLandmarks = pts ?? null;
     if (!pts) {
       return {
         t,
@@ -78,10 +84,12 @@ export class FaceTracker {
       ...pose,
       pEyesClosed: this.eyeModel?.predict(video, video.videoWidth, video.videoHeight, pts, t) ?? null,
       pYawn: null,
+      ...(this.collectShape ? { shape: shapeVector(pts, aspect) ?? undefined } : {}),
     };
   }
 
   close() {
+    this.lastLandmarks = null;
     this.lm?.close();
     this.lm = null;
   }

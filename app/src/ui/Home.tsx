@@ -6,12 +6,10 @@ import { listTrips, type Settings } from '../sync/db';
 import type { SignalSource } from '../sources/SampleBus';
 import type { TripSummary } from '../types';
 import { CloudSettings } from './CloudSettings';
-import { IntelligenceSettings } from './IntelligenceSettings';
-import { resolveFlags } from '../config/intelligence';
-import { listBaselines } from '../personalization/baselineRepository';
-import type { PersonalBaselineProfile } from '../types';
+import { DriverProfiles } from './DriverProfiles';
+import { LearningTimes } from './LearningTimes';
 
-/** Who is driving, for the personal baseline (explicit choice; Sajag never recognises faces). */
+/** Who is driving: recognised during calibration from face proportions (see faceSignature.ts). */
 export interface DriverChoice {
   baselineProfileId: string | null;
   driverConfirmed: boolean;
@@ -31,7 +29,6 @@ export function Home(props: {
   const { settings } = props;
   const [trips, setTrips] = useState<TripSummary[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
-  const [chooser, setChooser] = useState<PersonalBaselineProfile[] | null>(null);
 
   useEffect(() => {
     listTrips()
@@ -39,27 +36,20 @@ export function Home(props: {
       .catch(() => undefined);
   }, []);
 
-  /** Start tap: with more than one local driver profile, ask who is driving first. */
-  const start = async () => {
-    if (resolveFlags(settings.intelligence).personalizedBaseline) {
-      const profiles = await listBaselines().catch(() => []);
-      if (profiles.length > 1) {
-        setChooser(profiles);
-        return;
-      }
-      const only = profiles[0];
-      return begin({ baselineProfileId: only?.profileId ?? null, driverConfirmed: !!only });
-    }
-    return begin({ baselineProfileId: null, driverConfirmed: false });
+  /** Start tap. Who is driving is recognised during calibration (face proportions). */
+  const start = () => {
+    // Inside the tap, before any await: audio unlock and iOS motion permission need the gesture
+    // (after an await, iOS Safari no longer counts it as a tap, and alarms stay silent).
+    primeAudio();
+    return begin(
+      { baselineProfileId: settings.activeBaselineProfileId ?? null, driverConfirmed: false },
+      requestMotionPermission(),
+    );
   };
 
-  const begin = async (driver: DriverChoice) => {
-    setChooser(null);
-    if (driver.baselineProfileId && driver.baselineProfileId !== settings.activeBaselineProfileId)
-      props.onSettings({ ...settings, activeBaselineProfileId: driver.baselineProfileId });
-    // Must run inside the tap handler: audio unlock and iOS motion permission need a user gesture.
-    primeAudio();
-    const motionOk = await requestMotionPermission();
+  /** `motion`: the permission request already started in the Start tap. */
+  const begin = async (driver: DriverChoice, motion: Promise<boolean>) => {
+    const motionOk = await motion;
     if (!motionOk) setMsg('Motion sensors were not allowed. Driving events will not be detected.');
     if (!window.isSecureContext) {
       setMsg('Sajag needs HTTPS for the camera and sensors. Open it from an https:// address.');
@@ -80,30 +70,9 @@ export function Home(props: {
         for 10 seconds while the car is still, then starts watching.
       </div>
 
-      {chooser ? (
-        <div className="flex flex-col gap-2 rounded-2xl bg-slate-800 p-4">
-          <p className="font-semibold">Who is driving?</p>
-          {chooser.map((p) => (
-            <button
-              key={p.profileId}
-              className="rounded-xl bg-emerald-500 p-4 text-xl font-bold text-slate-900"
-              onClick={() => void begin({ baselineProfileId: p.profileId, driverConfirmed: true })}
-            >
-              {p.driverLocalId}
-            </button>
-          ))}
-          <button
-            className="rounded-xl bg-slate-700 p-3"
-            onClick={() => void begin({ baselineProfileId: null, driverConfirmed: false })}
-          >
-            Someone else (do not learn from this trip)
-          </button>
-        </div>
-      ) : (
-        <button className="rounded-2xl bg-emerald-500 p-6 text-2xl font-bold text-slate-900" onClick={start}>
-          Start drive
-        </button>
-      )}
+      <button className="rounded-2xl bg-emerald-500 p-6 text-2xl font-bold text-slate-900" onClick={start}>
+        Start drive
+      </button>
       <button className="rounded-xl bg-slate-700 p-4 text-lg" onClick={props.onReplay}>
         Replay a recorded session
       </button>
@@ -174,8 +143,12 @@ export function Home(props: {
             />
           </label>
           <div className="rounded-lg border border-slate-700 p-3">
-            <div className="mb-2 font-semibold">Advanced intelligence (beta)</div>
-            <IntelligenceSettings settings={settings} onChange={props.onSettings} />
+            <div className="mb-2 font-semibold">Learning times</div>
+            <LearningTimes settings={settings} onChange={props.onSettings} />
+          </div>
+          <div className="rounded-lg border border-slate-700 p-3">
+            <div className="mb-2 font-semibold">Drivers on this phone</div>
+            <DriverProfiles settings={settings} onChange={props.onSettings} />
           </div>
           <div className="rounded-lg border border-slate-700 p-3">
             <div className="mb-2 font-semibold">Sajag cloud (family / fleet)</div>

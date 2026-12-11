@@ -11,6 +11,7 @@
  * learn from a replay, or leave the phone. Its output is explanatory evidence only (§4.6).
  */
 import { intelligenceConfig } from '../config/intelligence';
+import { learning, provisionalTrips } from '../config/learning';
 import { angleDeg } from '../lib/math';
 import type {
   BaselineStatus,
@@ -72,10 +73,20 @@ export function createProfile(driverLocalId: string, profileId: string, now: Dat
   };
 }
 
+/**
+ * A metric's confidence, worked out when it is read (not the value stored at the last trip), so a
+ * change of the "trips before a profile is used" setting applies at once.
+ */
+export function qualityOf(stat: PersonalMetricBaseline): Confidence {
+  return METRICS[stat.metric as MetricId]
+    ? metricQuality(stat.metric as MetricId, stat.sampleCount, stat.tripCount)
+    : stat.quality;
+}
+
 function metricQuality(m: MetricId, sampleCount: number, tripCount: number): Confidence {
   const def = METRICS[m];
-  if (sampleCount >= def.minSamples && tripCount >= P.minEligibleTrips) return 'high';
-  if (sampleCount >= Math.min(def.minSamples, 5) && tripCount >= P.minProvisionalTrips) return 'medium';
+  if (sampleCount >= def.minSamples && tripCount >= learning().profileTrips) return 'high';
+  if (sampleCount >= Math.min(def.minSamples, 5) && tripCount >= provisionalTrips()) return 'medium';
   return 'low';
 }
 
@@ -84,7 +95,7 @@ export function computeStatus(p: PersonalBaselineProfile, now: Date): BaselineSt
   if (p.status === 'disabled') return 'disabled';
   if (p.lastEligibleTripAt && now.getTime() - Date.parse(p.lastEligibleTripAt) > P.staleAfterDays * DAY_MS)
     return 'stale';
-  const q = Object.values(p.metrics).map((m) => m.quality);
+  const q = Object.values(p.metrics).map(qualityOf);
   if (q.includes('high')) return 'active';
   if (q.includes('medium')) return 'provisional';
   return 'collecting';
@@ -201,7 +212,7 @@ export function deviations(
   for (const m of METRIC_IDS) {
     const base = p.metrics[m];
     const values = current[m] ?? [];
-    if (!base || base.quality === 'low' || values.length < METRICS[m].minTripSamples) continue;
+    if (!base || qualityOf(base) === 'low' || values.length < METRICS[m].minTripSamples) continue;
     const value = trimmedMean(values)!;
     const z = clipZ(
       (value - (base.center ?? base.median)) / comparisonScale(base, p.tripCenters?.[m], values.length, m),
@@ -224,8 +235,8 @@ export function deviations(
       baselineP90: base.p90,
       robustZScore: Math.round(z * 100) / 100,
       direction: outside ? 'outside_range' : z >= 0 ? 'higher' : 'lower',
-      confidence: base.quality,
-      insightEligible: base.quality === 'high' && inRiskDirection,
+      confidence: qualityOf(base),
+      insightEligible: qualityOf(base) === 'high' && inRiskDirection,
     });
   }
   return out;
@@ -241,6 +252,6 @@ export function liveZ(
 ): number | null {
   if (!p || value == null || computeStatus(p, now) !== 'active') return null;
   const base = p.metrics[m];
-  if (!base || base.quality !== 'high') return null;
+  if (!base || qualityOf(base) !== 'high') return null;
   return clipZ((value - (base.center ?? base.median)) / comparisonScale(base, p.tripCenters?.[m], n, m));
 }

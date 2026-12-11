@@ -11,6 +11,7 @@
  * Weights and scales are unvalidated placeholders (config/intelligence.ts).
  */
 import { intelligenceConfig } from '../config/intelligence';
+import { trendCooldownMs, trendLongWindowMs, trendShortWindowMs } from '../config/learning';
 import type { Confidence, FatigueTrendState, TrendStatus } from '../types';
 import { TrendWindows, type WindowFeatures } from './trendFeatures';
 
@@ -112,7 +113,7 @@ export class FatigueTrendEngine {
   readonly windows = new TrendWindows();
   state: FatigueTrendState = {
     startedAt: null,
-    windowMs: C.longWindowMs,
+    windowMs: trendLongWindowMs(),
     trendScore: 0,
     slope: null,
     confidence: 'low',
@@ -138,10 +139,12 @@ export class FatigueTrendEngine {
   update(t: number, personalBlinkZ: number | null = null): TrendTransition | null {
     const w = this.windows;
     const start = w.startT ?? t;
-    const recent = w.features(t - C.shortWindowMs, t);
-    const priorFrom = Math.max(start, t - C.longWindowMs);
-    const prior = w.features(priorFrom, t - C.shortWindowMs);
-    const enoughTime = t - start >= 2 * C.shortWindowMs && prior.lengthMs >= C.shortWindowMs;
+    const short = trendShortWindowMs();
+    const long = trendLongWindowMs();
+    const recent = w.features(t - short, t);
+    const priorFrom = Math.max(start, t - long);
+    const prior = w.features(priorFrom, t - short);
+    const enoughTime = t - start >= 2 * short && prior.lengthMs >= short;
     const covered = recent.coverage >= C.minCoverage && prior.coverage >= C.minCoverage;
     const prev = this.state.status;
     let next: TrendStatus = prev;
@@ -185,7 +188,7 @@ export class FatigueTrendEngine {
     this.lastEvidence = ev;
     const conf: Confidence = !ev
       ? 'low'
-      : Math.min(recent.coverage, prior.coverage) >= 0.9 && prior.lengthMs >= C.longWindowMs - C.shortWindowMs
+      : Math.min(recent.coverage, prior.coverage) >= 0.9 && prior.lengthMs >= long - short
         ? 'high'
         : 'medium';
     const score = ev ? Math.round(ev.score) : 0;
@@ -197,7 +200,7 @@ export class FatigueTrendEngine {
           : next === 'stable' || next === 'insufficient_data'
             ? null
             : this.state.startedAt,
-      windowMs: C.longWindowMs,
+      windowMs: trendLongWindowMs(),
       trendScore: score,
       slope: recent.fatigueSlopePerMin,
       confidence: conf,
@@ -212,7 +215,7 @@ export class FatigueTrendEngine {
       this.belowSince = null;
     }
     const wantsPrompt = next === 'worsening' || next === 'persistent';
-    const prompt = wantsPrompt && t - this.lastPromptT >= C.cooldownMs;
+    const prompt = wantsPrompt && t - this.lastPromptT >= trendCooldownMs();
     if (prompt) this.lastPromptT = t;
     const tr: TrendTransition = { t, from: prev, to: next, score, indicators: this.state.indicators, prompt };
     this.transitions.push(tr);

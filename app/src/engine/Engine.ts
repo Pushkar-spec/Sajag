@@ -181,9 +181,11 @@ export class Engine {
     });
     for (const e of evs) {
       const isNew = !this.events.has(e.id);
-      if (e.type === 'microsleep' && isNew) {
-        this.lastMicrosleepT = f.t;
-        if ((this.speedKmh ?? 0) > T.OVERRIDE_MICROSLEEP_MIN_KMH) this.pendingNewMicrosleep = true;
+      // The microsleep event repeats on every frame while the eyes stay closed, so the score's
+      // hold (F_MICROSLEEP_HOLD_MS) counts from when the eyes reopen, not from the 2 s mark.
+      if (e.type === 'microsleep') this.lastMicrosleepT = f.t;
+      if (e.type === 'microsleep' && isNew && (this.speedKmh ?? 0) > T.OVERRIDE_MICROSLEEP_MIN_KMH) {
+        this.pendingNewMicrosleep = true;
       }
       this.record(e);
       this.intel?.onDetectorEvent(e, isNew);

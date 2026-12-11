@@ -66,9 +66,20 @@ describe('scores', () => {
         nods5min: 0,
         distractionMs: 0,
         lastMicrosleepT: 0,
-        t: 29_000,
+        t: 9_000,
       }),
     ).toBe(90);
+    expect(
+      fatigueScore({
+        perclos: 0,
+        longBlinks5min: 0,
+        yawns5min: 0,
+        nods5min: 0,
+        distractionMs: 0,
+        lastMicrosleepT: 0,
+        t: 11_000,
+      }),
+    ).toBe(0);
   });
   it('distraction ramps 50 → 90 between 2 s and 4 s', () => {
     expect(distractionScore(1999)).toBe(0);

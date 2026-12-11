@@ -95,7 +95,8 @@ distraction = 0 if no look_away / face_lost
             = 50 at 2 s, rising linearly to 90 at 4 s
 
 F = max(fatigue, distraction)
-F = max(F, 90) for 30 s after a microsleep
+F = max(F, 90) while a microsleep lasts and for 10 s after the eyes reopen
+    (until 11 Dec 2026: 30 s from the 2 s detection mark)
 ```
 
 ---

@@ -16,6 +16,11 @@
  * - 2026-12-06: phone test: speeding and driving alerts also went quiet after I'M OK. Every new
  *   risk event (face, driving or speeding) now ends the cooldown and repeats the L1 cue; ongoing
  *   speeding counts again every SPEEDING_REMIND_MS.
+ * - 2026-12-11: phone test: after a microsleep the score stayed at 90 for 30 s and looked
+ *   stuck. F_MICROSLEEP_HOLD_MS 30 s -> 10 s (Patil's choice), now counted from when the eyes
+ *   reopen (before: from the 2 s detection mark, so a long closure could drop the score while
+ *   the eyes were still shut). The alarm is unchanged: the microsleep override still raises L2
+ *   at once, and a second microsleep within 10 min still starts the SOS countdown.
  */
 
 // ---------- Calibration (§1) ----------
@@ -102,7 +107,7 @@ export const F_DISTRACTION_FULL_MS = 4000;
 export const F_DISTRACTION_START = 50;
 export const F_DISTRACTION_FULL = 90;
 export const F_MICROSLEEP_FLOOR = 90;
-export const F_MICROSLEEP_HOLD_MS = 30_000;
+export const F_MICROSLEEP_HOLD_MS = 10_000;
 
 // ---------- Driving events (§5) ----------
 export const G_MS2 = 9.80665;

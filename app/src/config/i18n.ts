@@ -15,6 +15,7 @@ export type PromptKey =
   | 'l3_rest'
   | 'l4_countdown'
   | 'face_missing'
+  | 'trend_rest'
   | 'calib_face'
   | 'calib_stop'
   | 'calib_done'
@@ -31,6 +32,8 @@ export const PROMPTS: Record<'en' | 'hi', Record<PromptKey, string>> = {
     l3_rest: 'Take a break. Please stop at the next safe place.',
     l4_countdown: "Alerting your family in 10 seconds. Press I'm OK to cancel.",
     face_missing: "I can't see your face. Please look at the road and check the phone camera.",
+    trend_rest:
+      'Your fatigue indicators have been increasing. Please consider taking a break at a safe place.',
     calib_face: 'Please face the road.',
     calib_stop: 'Please stop the car to calibrate.',
     calib_done: 'Calibration done. Drive safely.',
@@ -47,6 +50,8 @@ export const PROMPTS: Record<'en' | 'hi', Record<PromptKey, string>> = {
     l3_rest: 'थोड़ा आराम कीजिए। अगली सुरक्षित जगह पर रुकिए।',
     l4_countdown: "10 सेकंड में आपके परिवार को सूचना भेजी जाएगी। रद्द करने के लिए 'मैं ठीक हूँ' दबाइए।",
     face_missing: 'मुझे आपका चेहरा नहीं दिख रहा। कृपया सड़क की ओर देखें और फ़ोन का कैमरा जाँचें।',
+    // Needs review by a native speaker before any pilot.
+    trend_rest: 'आपकी थकान के संकेत बढ़ रहे हैं। कृपया किसी सुरक्षित जगह पर रुककर आराम करने पर विचार करें।',
     calib_face: 'कृपया सड़क की ओर देखें।',
     calib_stop: 'कैलिब्रेट करने के लिए कृपया गाड़ी रोकें।',
     calib_done: 'कैलिब्रेशन पूरा हुआ। सुरक्षित चलाएँ।',

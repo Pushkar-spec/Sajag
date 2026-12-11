@@ -309,6 +309,11 @@ Hotspot query: group `events` where `type IN ('harsh_brake','swerve','sharp_turn
 | `events` | `id` | `RiskEvent` + `sent: boolean` | Yes |
 | `osm_cache` | grid key | `{maxspeedKmh, roadClass, fetchedAt}` | No |
 | `sessions` | `sessionId` | Opt-in replay recordings (video Blob + JSONL) | **Never** |
+| `personal_baselines` (v3) | `profileId` | `PersonalBaselineProfile`: robust stats + bounded sample reservoir per metric (beta) | **Never** |
+| `trip_intelligence` (v3) | `tripId` (index `byProfile`) | Trend transitions, context explanations, baseline comparison per trip (beta) | **Never** |
+| `alert_history` (v3) | `id` | `AlertDeliveryRecord` (channels, outcome, policy version), newest 500 (beta) | **Never** |
+
+The v3 stores and the types `Measurement`, `PersonalBaselineProfile`, `PersonalDeviation`, `FatigueTrendState`, `DrivingContext`, `ContextAdjustment`, `AlertDeliveryRecord` (`app/src/types.ts`) belong to the advanced intelligence beta (`ADVANCED_INTELLIGENCE.md`). No API or backend schema changed.
 
 ---
 

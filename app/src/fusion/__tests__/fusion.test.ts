@@ -66,9 +66,20 @@ describe('scores', () => {
         nods5min: 0,
         distractionMs: 0,
         lastMicrosleepT: 0,
-        t: 29_000,
+        t: 9_000,
       }),
     ).toBe(90);
+    expect(
+      fatigueScore({
+        perclos: 0,
+        longBlinks5min: 0,
+        yawns5min: 0,
+        nods5min: 0,
+        distractionMs: 0,
+        lastMicrosleepT: 0,
+        t: 11_000,
+      }),
+    ).toBe(0);
   });
   it('distraction ramps 50 → 90 between 2 s and 4 s', () => {
     expect(distractionScore(1999)).toBe(0);
@@ -339,11 +350,23 @@ describe('engine', () => {
     expect(e.snapshot().noFaceMs).toBeGreaterThan(30_000);
   });
 
-  it('phone test: parked, the warning comes after 3 s and stops after 3 repeats', () => {
-    const { warns } = noFaceRun(0, (t) => t >= 5000, 120_000);
-    expect(warns[0]).toBeGreaterThanOrEqual(8000);
-    expect(warns[0]).toBeLessThan(8100);
-    expect(warns.length).toBe(3);
+  it('speed gate (Patil, 12 Dec): parked or below 20 km/h, no "I can\u2019t see your face" voice', () => {
+    for (const speed of [0, 10, 19]) {
+      const voice: number[] = [];
+      const e = new Engine({
+        profile,
+        wallClock: noon,
+        onAction: (a, st) => {
+          if (a.kind === 'face_missing') voice.push(st.t);
+        },
+      });
+      for (let t = 0; t <= 60_000; t += 1000 / 15) {
+        if (t % 1000 < 60)
+          e.handleGeo({ kind: 'geo', t, lat: 12.97, lon: 77.59, speedKmh: speed, accuracyM: 5, heading: 0 });
+        e.handleFace(t >= 5000 ? face(t, { faceFound: false }) : face(t));
+      }
+      expect(voice).toEqual([]);
+    }
   });
 
   it('no warning for short gaps, and a flicker does not restart the count', () => {

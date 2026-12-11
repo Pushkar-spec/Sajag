@@ -29,6 +29,7 @@ export default defineConfig({
           '**/*.{js,css,html,svg,mp3,wav,task}',
           'mediapipe-wasm/vision_wasm_internal.wasm',
           'models/eye_state/*.{json,bin}',
+          'models/face_recognition/*',
         ],
         globIgnores: ['**/vision_wasm_module_internal.*'],
         maximumFileSizeToCacheInBytes: 20 * 1024 * 1024,

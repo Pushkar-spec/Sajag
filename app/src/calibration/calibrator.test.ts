@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { FaceFeatures } from '../types';
 import {
   addFrame,
+  addGeo,
   addMotion,
   addSpeed,
   createCalibrationBuffer,
@@ -39,11 +40,18 @@ describe('calibration', () => {
     expect(r.profile.gravityPhone[1]).toBeGreaterThan(0.99);
   });
 
-  it('clamps the closed-eye threshold for very narrow eyes', () => {
+  it('judges narrow eyes by their own size (70 % of open, no fixed 0.15 floor)', () => {
     const b = createCalibrationBuffer();
     for (let t = 0; t < 10_000; t += 66) addFrame(b, f(t, { ear: 0.18 }));
     const r = finishCalibration(b);
-    expect(r.ok && r.profile.earClosedThreshold).toBe(0.15);
+    expect(r.ok && r.profile.earClosedThreshold).toBeCloseTo(0.126, 3);
+  });
+
+  it('still floors the closed-eye threshold when the calibration is implausibly low', () => {
+    const b = createCalibrationBuffer();
+    for (let t = 0; t < 10_000; t += 66) addFrame(b, f(t, { ear: 0.12 }));
+    const r = finishCalibration(b);
+    expect(r.ok && r.profile.earClosedThreshold).toBe(0.1);
   });
 
   it('rejects when the face is missing too often', () => {
@@ -58,6 +66,34 @@ describe('calibration', () => {
       addFrame(b, f(t));
       addSpeed(b, 15);
     }
+    expect(finishCalibration(b)).toMatchObject({ ok: false, quality: 'moving' });
+  });
+
+  it('still asks to stop the car for a real GPS speed', () => {
+    const b = createCalibrationBuffer();
+    for (let t = 0; t < 10_000; t += 66) {
+      addFrame(b, f(t));
+      addGeo(b, { speedKmh: 50 });
+    }
+    expect(finishCalibration(b)).toMatchObject({ ok: false, quality: 'moving' });
+  });
+
+  it('calibrates with a simulated speed (parked desk demo)', () => {
+    const b = createCalibrationBuffer();
+    for (let t = 0; t < 10_000; t += 66) {
+      addFrame(b, f(t));
+      addGeo(b, { speedKmh: 50, simulated: true });
+    }
+    expect(finishCalibration(b).ok).toBe(true);
+  });
+
+  it('a real moving GPS fix still blocks, even with simulated samples too', () => {
+    const b = createCalibrationBuffer();
+    for (let t = 0; t < 10_000; t += 66) {
+      addFrame(b, f(t));
+      addGeo(b, { speedKmh: 50, simulated: true });
+    }
+    addGeo(b, { speedKmh: 30 });
     expect(finishCalibration(b)).toMatchObject({ ok: false, quality: 'moving' });
   });
 

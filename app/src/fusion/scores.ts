@@ -60,11 +60,22 @@ export function isNight(localHour: number): boolean {
   return localHour >= T.NIGHT_START_HOUR || localHour < T.NIGHT_END_HOUR;
 }
 
-export function riskScore(F: number, D: number, opts: { night?: boolean; drivingMs?: number } = {}): number {
+/** The existing night and long-trip factors (§6). The ONE place they are defined. */
+export function nightFactor(night: boolean): number {
+  return night ? T.NIGHT_FACTOR : 1;
+}
+export function longTripFactor(drivingMs: number | null): number {
+  return (drivingMs ?? 0) > T.LONG_TRIP_MS ? T.LONG_TRIP_FACTOR : 1;
+}
+
+/** R from F, D and an already-combined context multiplier (never below 1: context cannot lower risk). */
+export function riskScoreWithMultiplier(F: number, D: number, multiplier: number): number {
   const r0 = Math.max(F, D) + T.R_MIN_WEIGHT * Math.min(F, D);
-  const night = opts.night ? T.NIGHT_FACTOR : 1;
-  const longTrip = (opts.drivingMs ?? 0) > T.LONG_TRIP_MS ? T.LONG_TRIP_FACTOR : 1;
-  return Math.min(100, r0 * night * longTrip);
+  return Math.min(100, r0 * Math.max(1, multiplier));
+}
+
+export function riskScore(F: number, D: number, opts: { night?: boolean; drivingMs?: number } = {}): number {
+  return riskScoreWithMultiplier(F, D, nightFactor(!!opts.night) * longTripFactor(opts.drivingMs ?? 0));
 }
 
 /** Tracks "F ≥ 40 AND D ≥ 30 at any point in the last 30 s". */

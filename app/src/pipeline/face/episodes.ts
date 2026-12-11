@@ -70,6 +70,11 @@ export interface FaceState {
   openSince: number | null;
   /** TrueDepth eye decision (simple and adaptive logics, see tdEye.ts). */
   tdEye: TdEyeState;
+  /**
+   * The most recent finished eye closure of any length (read-only for observers such as the
+   * personal baseline; it has no effect on detection).
+   */
+  lastClosureEnded: { id: string; start: number; end: number } | null;
 }
 
 export function createFaceState(): FaceState {
@@ -97,6 +102,7 @@ export function createFaceState(): FaceState {
     lastTiltT: -Infinity,
     openSince: null,
     tdEye: createTdEyeState(),
+    lastClosureEnded: null,
   };
 }
 
@@ -362,6 +368,7 @@ function continueClosure(s: FaceState, t: number, newId: () => string): Detector
 function endClosure(s: FaceState, t: number): DetectorEvent[] {
   const c = s.closure!;
   s.closure = null;
+  s.lastClosureEnded = { id: c.id, start: c.start, end: t };
   const d = t - c.start;
   s.closureEnds.push(t);
   s.closureMs.push(d);

@@ -58,10 +58,10 @@ export function ReplaySetup({ onStart, onBack }: { onStart: (s: SignalSource) =>
         file={sensors}
       />
       {samples.length > 0 && (
-        <label className="flex flex-col gap-1 rounded-xl bg-slate-800 p-4 text-sm">
+        <label className="flex flex-col gap-1 glass rounded-2xl p-4 text-sm">
           <span className="font-semibold">…or a synthetic sensor log (marked simulated)</span>
           <select
-            className="rounded bg-slate-700 p-2"
+            className="rounded bg-white/10 p-2"
             value={sample}
             onChange={(e) => setSample(e.target.value)}
           >
@@ -78,11 +78,11 @@ export function ReplaySetup({ onStart, onBack }: { onStart: (s: SignalSource) =>
           </span>
         </label>
       )}
-      <label className="flex items-center justify-between gap-2 rounded-xl bg-slate-800 p-4 text-sm">
+      <label className="flex items-center justify-between gap-2 glass rounded-2xl p-4 text-sm">
         Shift the sensor log by (seconds)
         <input
           type="number"
-          className="w-24 rounded bg-slate-700 p-2"
+          className="w-24 rounded bg-white/10 p-2"
           value={offsetS}
           onChange={(e) => setOffsetS(Number(e.target.value) || 0)}
         />
@@ -97,7 +97,7 @@ export function ReplaySetup({ onStart, onBack }: { onStart: (s: SignalSource) =>
       <button className="rounded-xl bg-indigo-500 p-4 text-lg font-semibold" onClick={start}>
         Start replay
       </button>
-      <button className="rounded-xl bg-slate-700 p-3" onClick={onBack}>
+      <button className="rounded-xl bg-white/10 p-3" onClick={onBack}>
         Back
       </button>
     </div>
@@ -116,7 +116,7 @@ function FilePick({
   file: File | null;
 }) {
   return (
-    <label className="flex flex-col gap-1 rounded-xl bg-slate-800 p-4 text-sm">
+    <label className="flex flex-col gap-1 glass rounded-2xl p-4 text-sm">
       <span className="font-semibold">{label}</span>
       <input type="file" accept={accept} onChange={(e) => onPick(e.target.files?.[0] ?? null)} />
       {file && <span className="text-xs text-slate-400">{file.name}</span>}

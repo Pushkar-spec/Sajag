@@ -4,8 +4,13 @@
  * voice prompts and the SOS hand-off. Never decides levels itself.
  */
 import { VOICE_REPEAT_COOLDOWN_MS } from '../config/thresholds';
+import { intelligenceConfig } from '../config/intelligence';
 import { promptText, type PromptKey } from '../config/i18n';
+import { uuid } from '../lib/math';
 import type { LadderAction } from './ladder';
+import type { WarningAction } from './warningModes';
+import { AlertDeliveryLog } from './alertHistory';
+import type { AlertPolicyOutput } from './alertPolicy';
 import type { EventType, Language, RiskState } from '../types';
 
 const DROWSY: EventType[] = ['microsleep', 'long_blink', 'yawn', 'head_nod'];
@@ -22,14 +27,76 @@ export function l1PromptFor(reasons: EventType[], fatigue: number, driving: numb
 }
 
 let sharedCtx: AudioContext | null = null;
+/** Fallback siren as a plain audio element, used when Web Audio is not running at alarm time. */
+let sirenEl: HTMLAudioElement | null = null;
+
+/** A 2 s two-tone siren as a WAV blob URL (same sound as the Web Audio siren, no network). */
+function sirenWavUrl(): string {
+  const rate = 22050;
+  const n = rate * 2;
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const str = (o: number, x: string) => [...x].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  str(0, 'RIFF');
+  v.setUint32(4, 36 + n * 2, true);
+  str(8, 'WAVEfmt ');
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true);
+  v.setUint32(28, rate * 2, true);
+  v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true);
+  str(36, 'data');
+  v.setUint32(40, n * 2, true);
+  let phase = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / rate;
+    const f = 900 + 300 * Math.sin(2 * Math.PI * 2.5 * t);
+    phase += (2 * Math.PI * f) / rate;
+    v.setInt16(44 + i * 2, (Math.sin(phase) >= 0 ? 1 : -1) * 0.5 * 32767, true);
+  }
+  return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+}
 
 /** Call inside a user tap (Start drive / Start replay) so alarms can play later without a gesture. */
 export function primeAudio() {
+  // iOS 17+: play Web Audio even when the ringer switch is on silent (a safety alarm must be heard).
+  const session = (navigator as unknown as { audioSession?: { type: string } }).audioSession;
+  if (session) {
+    try {
+      session.type = 'playback';
+    } catch {
+      /* not supported */
+    }
+  }
   const AC =
     window.AudioContext ??
     (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   if (!sharedCtx && AC) sharedCtx = new AC();
   void sharedCtx?.resume();
+  if (!sirenEl && typeof Audio !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    try {
+      sirenEl = new Audio(sirenWavUrl());
+      sirenEl.loop = true;
+      // Unlock the element inside the gesture so it may play later without one.
+      sirenEl.muted = true;
+      void sirenEl.play().then(
+        () => {
+          sirenEl?.pause();
+          if (sirenEl) {
+            sirenEl.muted = false;
+            sirenEl.currentTime = 0;
+          }
+        },
+        () => {
+          if (sirenEl) sirenEl.muted = false;
+        },
+      );
+    } catch {
+      sirenEl = null;
+    }
+  }
   if ('speechSynthesis' in window) {
     speechSynthesis.getVoices();
     // An empty utterance inside the gesture unlocks speech on iOS / some Android builds.
@@ -40,17 +107,32 @@ export function primeAudio() {
 export interface AlertManagerOptions {
   language: Language;
   onSos: (state: RiskState) => void;
+  /**
+   * Adaptive delivery (docs/ADVANCED_INTELLIGENCE.md §4). Absent or disabled: the existing
+   * behaviour, unchanged. Preferences only ever shape L1 and the trend prompt; L2+ is mandatory.
+   */
+  adaptive?: { enabled: boolean; l1Voice: boolean; l1Haptic: boolean };
 }
 
 export class AlertManager {
   private ctx: AudioContext | null = null;
   private alarmNodes: { osc: OscillatorNode; gain: GainNode; lfo: OscillatorNode } | null = null;
   private vibrateTimer: ReturnType<typeof setInterval> | null = null;
+  private sirenFallback = false;
   private lastSpoken = new Map<PromptKey, number>();
   private audioOk = new Map<string, boolean>();
   muted = false;
+  /** Delivery records (adaptive delivery only; kept on the phone). */
+  readonly log = new AlertDeliveryLog(uuid, intelligenceConfig.adaptiveAlerts.policyVersion);
+  /** How many times the policy failed and the conservative default was used. */
+  policyFallbacks = 0;
+  lastDelivery: AlertPolicyOutput | null = null;
 
   constructor(private opts: AlertManagerOptions) {}
+
+  private get adaptive() {
+    return !!this.opts.adaptive?.enabled;
+  }
 
   setLanguage(lang: Language) {
     this.opts = { ...this.opts, language: lang };
@@ -63,54 +145,78 @@ export class AlertManager {
     void this.ctx?.resume();
   }
 
-  handle(a: LadderAction, state: RiskState) {
+  /**
+   * Since 11 Dec the five warning modes (warningModes.ts) decide every sound: low = screen only,
+   * mid = 2 beeps, high = continuous siren + "Wake up!", SOS = countdown voice then the SOS
+   * hand-off, fatigue = one beep. Ladder actions now only feed the delivery log, plus the
+   * "I can't see your face" cue, which is a camera status and keeps its own beeps and voice.
+   */
+  handle(a: LadderAction | WarningAction, state: RiskState) {
+    const now = new Date();
     switch (a.kind) {
-      case 'raise':
-        if (a.level === 1) {
-          this.beep();
-          this.say(l1PromptFor(state.reasons, state.fatigue, state.driving));
-        } else if (a.level >= 2) {
-          this.startAlarm();
-          if (a.level === 2) this.say('l2_alarm', true);
-        }
+      // ---- Five warning modes ----
+      case 'beeps':
+        this.beep(a.count === 2 ? 1000 : 880, 200, 0.4);
+        if (a.count === 2) setTimeout(() => this.beep(1000, 200, 0.4), 300);
+        if ('vibrate' in navigator) navigator.vibrate(a.count === 2 ? [150, 100, 150] : [200]);
+        if (this.adaptive) this.log.raised(a.count === 2 ? 2 : 1, ['visual', 'beep'], 'warning', now);
         break;
-      case 'remind': {
-        // A new risk event while already at L1 (e.g. parked: no siren): beep, and repeat the
-        // voice unless it was said in the last 60 s. Ongoing speeding is reminded once a minute
-        // by the engine, so that voice is always spoken.
-        this.beep();
-        const key = l1PromptFor(state.reasons, state.fatigue, state.driving);
-        this.say(key, key === 'l1_speeding');
+      case 'siren_start':
+        this.startAlarm();
+        this.say('l2_alarm', true);
+        if (this.adaptive) this.log.raised(3, ['visual', 'beep', 'voice', 'vibration'], 'l2_alarm', now);
         break;
-      }
+      case 'siren_stop':
+        this.stopAlarm();
+        if (this.adaptive) this.log.cleared(0, now);
+        break;
+      case 'warn_countdown':
+        this.say('l4_countdown', true);
+        if (this.adaptive)
+          this.log.raised(4, ['visual', 'beep', 'voice', 'vibration', 'sos'], 'l4_countdown', now);
+        break;
+      case 'warn_sos':
+        this.opts.onSos(state);
+        break;
+      case 'warn':
+        break;
+      // ---- Ladder (records only) ----
       case 'face_missing':
         // Two low beeps, then the voice. Queued after any alert that is still being spoken.
         this.beep(660, 150);
         setTimeout(() => this.beep(660, 150), 220);
         this.say('face_missing', true, false);
         break;
-      case 'rest':
-        this.say('l3_rest', true);
-        break;
-      case 'countdown':
-        this.say('l4_countdown', true);
-        break;
-      case 'sos':
-        this.opts.onSos(state);
-        break;
-      case 'clear':
-        if (a.level < 2) this.stopAlarm();
-        break;
       case 'im_ok':
         this.stopAlarm();
+        if (this.adaptive) this.log.acknowledged(now);
         // After I'M OK the next alert must be heard in full, not muted by the 60 s voice limit.
         this.lastSpoken.clear();
+        break;
+      default:
         break;
     }
   }
 
+  /** Three loud beeps and "Wake up!", always spoken (not limited to once a minute). */
+  wakeCue() {
+    this.beep(1200, 250, 0.6);
+    setTimeout(() => this.beep(1200, 250, 0.6), 350);
+    setTimeout(() => this.beep(1200, 250, 0.6), 700);
+    this.say('l2_alarm', true);
+  }
+
+  /** The audio context can be suspended or interrupted (background, phone call, other audio). */
+  private resumeAudio(): boolean {
+    const c = this.ctx;
+    if (!c) return false;
+    if (c.state !== 'running') void c.resume().catch(() => undefined);
+    return c.state === 'running';
+  }
+
   beep(freq = 880, ms = 180, vol = 0.25) {
     if (!this.ctx || this.muted) return;
+    this.resumeAudio();
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.frequency.value = freq;
@@ -124,8 +230,15 @@ export class AlertManager {
   }
 
   startAlarm() {
-    if (this.alarmNodes) return;
-    if (this.ctx && !this.muted) {
+    if (this.alarmNodes || this.sirenFallback) return;
+    const running = this.resumeAudio();
+    if (!running && sirenEl && !this.muted) {
+      // Web Audio is not running (suspended / interrupted): play the same siren as an element.
+      sirenEl.currentTime = 0;
+      void sirenEl.play().catch(() => undefined);
+      this.sirenFallback = true;
+    }
+    if (this.ctx && !this.muted && !this.sirenFallback) {
       // Two-tone siren: a square wave whose pitch is swept by a slow LFO.
       const osc = this.ctx.createOscillator();
       const lfo = this.ctx.createOscillator();
@@ -149,6 +262,10 @@ export class AlertManager {
   }
 
   stopAlarm() {
+    if (this.sirenFallback) {
+      sirenEl?.pause();
+      this.sirenFallback = false;
+    }
     if (this.alarmNodes) {
       this.alarmNodes.osc.stop();
       this.alarmNodes.lfo.stop();
@@ -173,24 +290,28 @@ export class AlertManager {
     const url = `${import.meta.env.BASE_URL}audio/${lang}/${key}.mp3`;
     if (this.audioOk.get(url) !== false) {
       const audio = new Audio(url);
-      audio.onerror = () => {
+      // onerror and the rejected play() both fire for a missing clip: speak once, not twice
+      // (a second cancel + speak can drop the sentence on Android Chrome).
+      let fellBack = false;
+      const fallback = () => {
         this.audioOk.set(url, false);
+        if (fellBack) return;
+        fellBack = true;
         this.speak(key, interrupt);
       };
-      audio.play().then(
-        () => this.audioOk.set(url, true),
-        () => {
-          this.audioOk.set(url, false);
-          this.speak(key, interrupt);
-        },
-      );
+      audio.onerror = fallback;
+      audio.play().then(() => this.audioOk.set(url, true), fallback);
       return;
     }
     this.speak(key, interrupt);
   }
 
   private speak(key: PromptKey, interrupt = true) {
-    if (!('speechSynthesis' in window)) return;
+    if (!('speechSynthesis' in window)) {
+      // No clip and no TTS: a short vibration so a soft prompt is not lost (spec §7.9).
+      if (this.adaptive && 'vibrate' in navigator) navigator.vibrate([200, 100, 200]);
+      return;
+    }
     const { text, lang } = promptText(this.opts.language, key);
     const u = new SpeechSynthesisUtterance(text);
     u.lang = lang;
@@ -201,6 +322,7 @@ export class AlertManager {
   }
 
   dispose() {
+    if (this.adaptive) this.log.end(new Date());
     this.stopAlarm();
     if ('speechSynthesis' in window) speechSynthesis.cancel();
     this.ctx = null; // the shared context stays open for the next trip

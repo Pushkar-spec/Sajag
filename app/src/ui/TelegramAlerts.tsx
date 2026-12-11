@@ -66,7 +66,7 @@ export function TelegramAlerts({ settings }: { settings: Settings }) {
         Invite a contact
       </button>
       {link && (
-        <div className="flex flex-col gap-2 rounded bg-slate-900 p-2 text-xs">
+        <div className="flex flex-col gap-2 rounded bg-black/25 p-2 text-xs">
           <a className="break-all text-sky-300" href={link} target="_blank" rel="noreferrer">
             {link}
           </a>
@@ -89,7 +89,7 @@ export function TelegramAlerts({ settings }: { settings: Settings }) {
       {!!contacts?.length && (
         <button
           disabled={busy}
-          className="rounded bg-slate-700 p-2 text-sm"
+          className="rounded bg-white/10 p-2 text-sm"
           onClick={() =>
             confirm('Stop Telegram SOS alerts for all linked contacts?') &&
             run(async () => {

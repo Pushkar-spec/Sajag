@@ -94,6 +94,15 @@ export class TrueDepthSource implements SignalSource {
     return this.sensors.motionSeen;
   }
 
+  /** Demo speed (drive screen slider): same as the camera trip, handled by the sensor source. */
+  get simulatedSpeedKmh(): number | null {
+    return this.sensors.simulatedSpeedKmh;
+  }
+
+  setSimulatedSpeed(kmh: number | null) {
+    this.sensors.setSimulatedSpeed(kmh);
+  }
+
   async start(bus: SampleBus): Promise<void> {
     this.handles.push(
       await SajagTrueDepth.addListener('faceMetrics', (frame) => this.onFrame(bus, frame)),

@@ -38,13 +38,13 @@ export function CloudSettings({
           and receive SOS alerts.
         </p>
         <input
-          className="rounded bg-slate-700 p-2"
+          className="rounded bg-white/10 p-2"
           placeholder="https://your-sajag-server"
           value={url}
           onChange={(e) => setUrl(e.target.value)}
         />
         <input
-          className="rounded bg-slate-700 p-2"
+          className="rounded bg-white/10 p-2"
           placeholder="Fleet code (optional)"
           value={fleetCode}
           onChange={(e) => setFleetCode(e.target.value)}
@@ -80,7 +80,7 @@ export function CloudSettings({
       </p>
       <div className="flex gap-2">
         <select
-          className="rounded bg-slate-700 p-2"
+          className="rounded bg-white/10 p-2"
           value={kind}
           onChange={(e) => setKind(e.target.value as 'family' | 'fleet')}
         >
@@ -88,7 +88,7 @@ export function CloudSettings({
           <option value="fleet">Fleet</option>
         </select>
         <input
-          className="min-w-0 flex-1 rounded bg-slate-700 p-2"
+          className="min-w-0 flex-1 rounded bg-white/10 p-2"
           placeholder="Invite code"
           value={invite}
           onChange={(e) => setInvite(e.target.value)}

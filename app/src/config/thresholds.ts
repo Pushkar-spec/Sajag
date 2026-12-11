@@ -31,13 +31,31 @@
  *   follow the squeeze as far (TD_LOOK_DOWN_*), so a dashboard glance in very dim light is not
  *   read as closed eyes. Optional night camera mode and screen face light (TD_NIGHT_*,
  *   TD_FACE_LIGHT_*). All checked in simulation only.
+ * - 2026-12-11: phone test: after a microsleep the score stayed at 90 for 30 s and looked
+ *   stuck. F_MICROSLEEP_HOLD_MS 30 s -> 10 s (Patil's choice), now counted from when the eyes
+ *   reopen (before: from the 2 s detection mark, so a long closure could drop the score while
+ *   the eyes were still shut). The alarm is unchanged: the microsleep override still raises L2
+ *   at once, and a second microsleep within 10 min still starts the SOS countdown.
+ * - 2026-12-11: phone test: the first long eye closure was sometimes only a red screen and a
+ *   soft beep. With no GPS speed (indoors, no fix yet) the microsleep override did not apply;
+ *   unknown speed now counts as moving for the microsleep override (a known parked speed keeps
+ *   the no-siren rule, with a loud wake cue instead). PERCLOS in F is scaled by its face history
+ *   until a full PERCLOS_WINDOW_MS exists, so one blink right after calibration no longer beeps.
+ * - 2026-12-11: narrow eyes (Patil's question). The closed-eye cut-off is 70 % of the driver's
+ *   own open-eye EAR, but a fixed 0.15 floor overrode that for anyone whose open EAR is below
+ *   0.214 (at 0.18 the eye counted as shut when only 17 % narrowed, so squinting looked like a
+ *   long closure). CALIBRATION_EAR_CLOSED_MIN 0.15 -> 0.10: the floor now only guards against a
+ *   broken calibration (a closed eye measures about 0.05 ± 0.05, Soukupová & Čech 2016). From the
+ *   5th trip a driver's calibration is also kept within ±15 % of their usual open-eye EAR
+ *   (personalization/faceCutoffs.ts). Time limits (long blink, microsleep, look-away) unchanged.
  */
 
 // ---------- Calibration (§1) ----------
 export const CALIBRATION_DURATION_MS = 10_000;
 export const CALIBRATION_EAR_OPEN_PERCENTILE = 0.8;
 export const CALIBRATION_EAR_CLOSED_RATIO = 0.7;
-export const CALIBRATION_EAR_CLOSED_MIN = 0.15;
+/** Floor for the closed-eye cut-off: guards a broken calibration only (see change log 11 Dec). */
+export const CALIBRATION_EAR_CLOSED_MIN = 0.1;
 export const CALIBRATION_EAR_CLOSED_MAX = 0.25;
 export const CALIBRATION_MIN_FACE_RATIO = 0.7;
 export const CALIBRATION_MAX_SPEED_KMH = 2;
@@ -45,7 +63,64 @@ export const CALIBRATION_MAX_SPEED_KMH = 2;
 export const CALIBRATION_MAX_ACC_STD_MS2 = 0.6;
 export const CALIBRATION_MIN_FRAMES = 30;
 
+// ---------- Driver recognition and learned calibration (Patil, 11 Dec 2026) ----------
+// Face code = 128 numbers from the dlib ResNet face network (face-api.js weights), computed and
+// kept on the phone. dlib's own same-person cut-off is 0.6 (99.38 % on LFW); a shared family
+// phone uses a stricter 0.55 to recognise and a looser 0.65 to decide the driver has changed, so
+// poor light cannot flip a driver back and forth. Starting values: not yet measured on our phones.
+/** First part of the 10 s calibration given to recognising the driver. */
+export const FACE_ID_RECOGNISE_MS = 2000;
+/** If the face model is still loading, recognition may finish this late and still skip the rest. */
+export const FACE_ID_RECOGNISE_MAX_MS = 5000;
+/** Face codes needed before a recognition decision. */
+export const FACE_ID_MIN_CODES = 2;
+/** Face-code distance at or below this = the same driver (recognition). */
+export const FACE_ID_MATCH_DIST = 0.55;
+/** Two stored drivers closer to the face than this gap apart = unsure: calibrate normally. */
+export const FACE_ID_AMBIGUOUS_GAP = 0.05;
+/**
+ * Face-code distance above this from the current driver counts as a different person. Was 0.65;
+ * 0.6 (dlib's own cut-off) since Patil's phone test (11 Dec): a swap between two teammates was
+ * not detected, and South Asian faces sit closer together on this network than on LFW.
+ */
+export const FACE_ID_SWITCH_DIST = 0.6;
+/** At or below this the face is clearly the current driver (only then is their code updated). */
+export const FACE_ID_SAME_DIST = 0.5;
+/** Head turned more than this from the calibrated pose: no face code (frontal faces only). */
+export const FACE_ID_MAX_POSE_DEG = 15;
+/** Trips/codes averaged into a stored face code (later ones keep adapting it slowly). */
+export const FACE_ID_MAX_COUNT = 20;
+/** Background driver check: head within this of the calibrated pose (wider than for learning). */
+export const FACE_ID_CHECK_POSE_DEG = 25;
+/** During the trip, check who is driving this often (background, nothing shown). */
+export const DRIVER_CHECK_INTERVAL_MS = 12_000;
+/** Face gone at least this long (someone may have left the seat): check again quickly. */
+export const DRIVER_GAP_MS = 3_000;
+/** Quick re-check interval after a face gap or a first "different person" result. */
+export const DRIVER_RECHECK_MS = 2_000;
+/** Quick re-checks stop this long after the face came back (unless a check said "different"). */
+export const DRIVER_SUSPECT_MS = 20_000;
+/** Consecutive "different person" checks needed before the driver is switched (≈ 4 s after a seat change). */
+export const DRIVER_SWITCH_CONFIRMATIONS = 2;
+/** A new driver's calibration is refined from each window of this length… */
+export const CAL_REFINE_WINDOW_MS = 300_000;
+/** …until this much driving has been learned. */
+export const CAL_REFINE_MAX_MS = 3_600_000;
+/** A window needs this many frontal face frames to be used. */
+export const CAL_REFINE_MIN_FRAMES = 300;
+/** Weight of the 10 s calibration in the running average, as if it were this much driving. */
+export const CAL_REFINE_CAL_WEIGHT_MS = 300_000;
+/** The learned open-eye EAR stays within ±this share of the first calibration… */
+export const CAL_REFINE_EAR_BAND = 0.15;
+/** …and the resting mouth ratio within ±this. Drowsy windows (warnings) are never learned. */
+export const CAL_REFINE_MAR_BAND = 0.05;
+
 // ---------- Face episodes (§3) ----------
+// Human reference (SCORING_AND_ALERTS.md §3, checked 11 Dec 2026): a normal blink lasts
+// 100–400 ms; sleepiness studies call blinks > 250–500 ms "long"; Euro NCAP defines a microsleep
+// as a 1–2 s eye closure and sleep as ≥ 3 s. Camera-measured closures are noisier, and shorter
+// values multiplied false alarms in simulation (500 ms long blink: 1.5 → 10 alarms/h; 1 s
+// microsleep: 69/h), so these stay at the conservative end.
 export const NORMAL_BLINK_MAX_MS = 400;
 export const LONG_BLINK_MS = 1000;
 export const MICROSLEEP_MS = 2000;
@@ -251,7 +326,7 @@ export const F_DISTRACTION_FULL_MS = 4000;
 export const F_DISTRACTION_START = 50;
 export const F_DISTRACTION_FULL = 90;
 export const F_MICROSLEEP_FLOOR = 90;
-export const F_MICROSLEEP_HOLD_MS = 30_000;
+export const F_MICROSLEEP_HOLD_MS = 10_000;
 
 // ---------- Driving events (§5) ----------
 export const G_MS2 = 9.80665;
@@ -264,6 +339,12 @@ export const SWERVE_FLIP_WINDOW_MS = 2000;
 /** If |a_up| exceeds this while a longitudinal event is active, treat it as a pothole / speed breaker. */
 export const POTHOLE_UP_G = 0.5;
 export const SEVERITY_MAX_SCALE = 2;
+/** Speed-change braking / acceleration (pipeline/speed/speedChange.ts): window and repeat gap. */
+export const SPEED_CHANGE_MIN_MS = 300;
+export const SPEED_CHANGE_MAX_MS = 2500;
+export const SPEED_CHANGE_COOLDOWN_MS = 3000;
+/** A motion-sensor event of the same type this recently: the speed-change one is a duplicate. */
+export const SPEED_CHANGE_DEDUP_MS = 4000;
 export const POINTS_HARSH_BRAKE = 25;
 export const POINTS_RAPID_ACCEL = 15;
 export const POINTS_SHARP_TURN = 20;
@@ -348,6 +429,33 @@ export const NO_FACE_PARKED_MAX_WARNINGS = 3;
 export const NO_FACE_REARM_MS = 1000;
 export const PARKED_SPEED_KMH = 5;
 export const PARKED_HOLD_MS = 30_000;
+
+// ---------- Speed gate for warnings (Patil, 12 Dec 2026) ----------
+// Head nod, looking away, yawn, face lost, fatigue and risk warnings (and the "I can't see your
+// face" voice) only at or above WARN_MIN_SPEED_KMH. Eye closures (long blink >= 1 s, eyes shut
+// >= 3 s) and driving events already from WARN_EYES_MIN_SPEED_KMH (the car is rolling). Unknown
+// speed (no GPS fix and no demo speed) counts as stopped: no warnings. Scores are still computed.
+export const WARN_MIN_SPEED_KMH = 20;
+export const WARN_EYES_MIN_SPEED_KMH = 1;
+
+// ---------- Five warning modes (Patil, 11 Dec 2026; alerts/warningModes.ts) ----------
+// The ladder above still scores and records levels; these modes decide what the driver sees
+// and hears. Product decisions, not validated thresholds.
+/** Mid warning (screen + 2 beeps): eyes closed this long (microsleep starts, Patil: 1–3 s). */
+export const WARN_MID_CLOSED_MS = 1000;
+/** High warning (screen + continuous siren): eyes closed this long ("long sleep"). */
+export const WARN_HIGH_CLOSED_MS = 3000;
+/** High warning with no response this long (eyes still shut, no I'M OK) starts the SOS countdown. */
+export const WARN_SOS_AFTER_HIGH_MS = 15_000;
+/** Eyes seen open this long (after the closure has ended) stops a high warning or SOS. */
+export const WARN_CLEAR_OPEN_MS = 700;
+/** How long a low / mid warning stays on screen. */
+export const WARN_SHOW_MS = 5000;
+/** How long a driving-fatigue warning stays on screen, and the gap before its beep repeats. */
+export const WARN_FATIGUE_SHOW_MS = 10_000;
+export const WARN_FATIGUE_REPEAT_MS = 60_000;
+/** Two mid warnings closer than this share one double beep. */
+export const WARN_MID_MIN_GAP_MS = 1500;
 
 // ---------- Engine / performance ----------
 export const FUSION_TICK_MS = 100;

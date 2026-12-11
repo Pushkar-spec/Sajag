@@ -24,6 +24,11 @@ export type GeoSample = {
   speedKmh: number | null;
   accuracyM: number;
   heading: number | null;
+  /**
+   * Set when the speed comes from Settings → simulate speed (parked desk demos). The phone is
+   * not really moving, so calibration's "please stop the car" speed gate ignores these samples.
+   */
+  simulated?: true;
 };
 /**
  * Face features computed outside the web view (iPhone TrueDepth / ARKit, see
@@ -134,6 +139,8 @@ export interface FaceFeatures {
   /** TrueDepth only: camera exposure time of this frame (ms) and ARKit's image-noise level (0–1). */
   exposureMs?: number | null;
   grain?: number | null;
+  /** Face proportions (personalization/faceSignature.ts); only filled during calibration. */
+  shape?: number[];
 }
 
 // ---------- Events ----------
@@ -212,3 +219,163 @@ export interface TripSummary {
 }
 
 export type Language = 'en' | 'hi' | 'kn';
+
+// ---------- Advanced driver intelligence (docs/ADVANCED_INTELLIGENCE.md) ----------
+// Local, on-device types. None of these is synced: they never go into RiskEvent or TripSummary.
+
+export type Confidence = 'low' | 'medium' | 'high';
+
+/** A value with its provenance. `value` is null when unavailable: missing is never zero. */
+export interface Measurement<T> {
+  value: T | null;
+  confidence: Confidence;
+  /** Session-clock milliseconds. */
+  observedAt: number;
+  /** e.g. "face", "gps", "osm", "device-clock". */
+  source: string;
+  valid: boolean;
+  reason?: string;
+}
+
+export interface PersonalMetricBaseline {
+  metric: string;
+  sampleCount: number;
+  /** Eligible trips that contributed to this metric. */
+  tripCount: number;
+  median: number;
+  /** 20 %-trimmed mean: the centre trips are compared with (see robustStats.trimmedMean). */
+  center: number;
+  mad: number;
+  p10: number | null;
+  p90: number | null;
+  updatedAt: string;
+  quality: Confidence;
+}
+
+export type BaselineStatus = 'collecting' | 'provisional' | 'active' | 'stale' | 'disabled';
+
+export interface PersonalBaselineProfile {
+  schemaVersion: 1;
+  profileId: string;
+  /** Display name: the phone owner's name for the first driver, else "Driver N"; editable in Settings. */
+  driverLocalId: string;
+  createdAt: string;
+  updatedAt: string;
+  baselineVersion: number;
+  status: BaselineStatus;
+  metrics: Record<string, PersonalMetricBaseline>;
+  /** Bounded sample reservoir per metric. Stays on the phone. */
+  samples: Record<string, number[]>;
+  /**
+   * Centre (trimmed mean) of each eligible trip, per metric (newest last, capped). Their spread
+   * is the day-to-day variation a new trip is compared against.
+   */
+  tripCenters?: Record<string, number[]>;
+  eligibleTripCount: number;
+  excludedTripCount: number;
+  lastEligibleTripAt: string | null;
+  /** Gravity direction of the phone mount the motion metrics were learned with. */
+  mountGravity: Vec3 | null;
+  /** Normal blinks per minute, one value per learned trip (newest last; shown, not alarmed on). */
+  blinkRateTrips?: number[];
+  qualityNotes: string[];
+  /**
+   * Face proportions measured during calibration (ratios of landmark distances: numbers only, no
+   * image), used to recognise this driver on later trips. `n` = trips averaged (capped).
+   */
+  faceSignature?: { version: 1; v: number[]; n: number };
+  /**
+   * Open-eye EAR and resting mouth ratio from this driver's last trip calibrations (newest last,
+   * capped). From the 5th trip they keep a new calibration near the usual (faceCutoffs.ts).
+   */
+  calibrationHistory?: { version: 1; earOpen: number[]; marClosed: number[] };
+  /**
+   * Face code (128 numbers from the face recognition network, averaged over trips; `n` capped).
+   * Stays on this phone like the rest of the profile: never uploaded (AGENTS.md privacy rules).
+   */
+  faceDescriptor?: { version: 1; v: number[]; n: number };
+  /** Eye and mouth calibration a recognised driver starts with instead of the 10 s calibration. */
+  savedCalibration?: SavedCalibration;
+}
+
+/** A driver's stored calibration, refined during their first hour of driving (driverId.ts). */
+export interface SavedCalibration {
+  version: 1;
+  earOpen: number;
+  earClosedThreshold: number;
+  marClosed: number;
+  /** Personal eye-model threshold from the calibration (null = model not used for this driver). */
+  eyeModelThreshold: number | null;
+  /** The first 10 s calibration: refinements stay within a band around it. */
+  baseEarOpen: number;
+  baseMarClosed: number;
+  /** Driving time learned into it so far (refinement stops at CAL_REFINE_MAX_MS). */
+  learnedMs: number;
+  updatedAt: string;
+}
+
+export interface PersonalDeviation {
+  metric: string;
+  currentValue: number;
+  baselineMedian: number;
+  /** The centre the z-score is measured from (trimmed mean). */
+  baselineCenter: number;
+  baselineP10: number | null;
+  baselineP90: number | null;
+  robustZScore: number;
+  direction: 'higher' | 'lower' | 'outside_range';
+  confidence: Confidence;
+  /** true only when reliable and in the metric's risk direction (may drive a non-critical insight). */
+  insightEligible: boolean;
+}
+
+export type TrendStatus = 'stable' | 'worsening' | 'persistent' | 'insufficient_data';
+
+export interface FatigueTrendState {
+  startedAt: number | null;
+  windowMs: number;
+  /** 0–100, trend evidence only; not the Driver Risk Score. */
+  trendScore: number;
+  slope: number | null;
+  confidence: Confidence;
+  indicators: string[];
+  coverage: number;
+  status: TrendStatus;
+  lastUpdatedAt: number;
+}
+
+export type DrivingContext = {
+  localTimeBucket: 'day' | 'evening' | 'night' | 'unknown';
+  tripDurationMs: number | null;
+  continuousDrivingMs: number | null;
+  roadClass: Measurement<string>;
+  speedLimitKmh: Measurement<number>;
+  speedKmh: Measurement<number>;
+  weather: Measurement<'rain' | 'clear' | 'fog' | 'unknown'>;
+  lighting: Measurement<'daylight' | 'low_light' | 'dark' | 'unknown'>;
+  contextConfidence: Confidence;
+};
+
+export interface ContextAdjustment {
+  factor: string;
+  multiplier: number;
+  applied: boolean;
+  reason: string;
+  confidence: Confidence;
+}
+
+export type AlertChannel = 'visual' | 'beep' | 'voice' | 'vibration' | 'rest_prompt' | 'sos';
+
+export interface AlertDeliveryRecord {
+  id: string;
+  /** One alert instance runs from leaving L0 until back at L0; escalations share it. */
+  instanceId: string;
+  alertLevel: AlertLevel;
+  selectedChannels: AlertChannel[];
+  promptKey: string;
+  startedAt: string;
+  acknowledgedAt: string | null;
+  dismissedAt: string | null;
+  outcome: 'acknowledged' | 'expired' | 'cancelled' | 'escalated' | 'unknown';
+  policyVersion: string;
+}

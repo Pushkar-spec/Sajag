@@ -36,6 +36,7 @@ import {
   updateSignature,
 } from '../personalization/faceSignature';
 import { faceCutoffs, rememberCalibration } from '../personalization/faceCutoffs';
+import { setLearning, type LearningSettings } from '../config/learning';
 import { uuid } from '../lib/math';
 import { listBaselines, loadBaseline, saveBaseline } from '../personalization/baselineRepository';
 import type { TripIntelligence } from '../intelligence/tripIntelligence';
@@ -108,6 +109,8 @@ export interface DriveSessionOptions {
   source: SignalSource;
   /** Name typed at setup: used for the first driver profile on this phone. */
   ownerName?: string;
+  /** Learning times from Settings (missing = defaults); applied once when the session starts. */
+  learning?: Partial<LearningSettings>;
   language: Language;
   onView: (v: SessionView) => void;
   onSos?: (state: RiskState, tripId: string, pos: { lat: number | null; lon: number | null }) => void;
@@ -176,6 +179,7 @@ export class DriveSession {
   }
 
   constructor(private readonly opts: DriveSessionOptions) {
+    setLearning(opts.learning);
     const intel = opts.intelligence;
     this.alerts = new AlertManager({
       adaptive: intel

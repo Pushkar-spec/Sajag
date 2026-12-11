@@ -7,6 +7,7 @@ import type { SignalSource } from '../sources/SampleBus';
 import type { TripSummary } from '../types';
 import { CloudSettings } from './CloudSettings';
 import { DriverProfiles } from './DriverProfiles';
+import { LearningTimes } from './LearningTimes';
 
 /** Who is driving: recognised during calibration from face proportions (see faceSignature.ts). */
 export interface DriverChoice {
@@ -141,6 +142,10 @@ export function Home(props: {
               onChange={(e) => props.onSettings({ ...settings, allowReplaySos: e.target.checked })}
             />
           </label>
+          <div className="rounded-lg border border-slate-700 p-3">
+            <div className="mb-2 font-semibold">Learning times</div>
+            <LearningTimes settings={settings} onChange={props.onSettings} />
+          </div>
           <div className="rounded-lg border border-slate-700 p-3">
             <div className="mb-2 font-semibold">Drivers on this phone</div>
             <DriverProfiles settings={settings} onChange={props.onSettings} />

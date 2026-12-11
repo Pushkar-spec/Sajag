@@ -13,6 +13,7 @@ import type {
   TripSummary,
 } from '../types';
 import type { SajagFeatureFlags } from '../config/intelligence';
+import type { LearningSettings } from '../config/learning';
 import type { TripIntelligence } from '../intelligence/tripIntelligence';
 import type { LimitCache, SpeedLimit } from '../pipeline/speed/speedLimit';
 import type { SosPayload } from './api';
@@ -45,6 +46,8 @@ export interface Settings {
   /** Adaptive delivery: L1 voice prompt (missing = on) and L1 vibration (missing = off). */
   l1Voice?: boolean;
   l1Haptic?: boolean;
+  /** Learning times (fatigue trend start, reminder gap, trips before a profile is used). */
+  learning?: Partial<LearningSettings>;
 }
 
 type StoredEvent = RiskEvent & { sent: 0 | 1; updatedAt: number };

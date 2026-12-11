@@ -13,6 +13,7 @@
  */
 import { closedEyeThreshold } from '../calibration/calibrator';
 import { intelligenceConfig } from '../config/intelligence';
+import { learning } from '../config/learning';
 import { clamp, median } from '../lib/math';
 import type { CalibrationProfile, PersonalBaselineProfile } from '../types';
 
@@ -23,7 +24,7 @@ export type CalibrationHistory = NonNullable<PersonalBaselineProfile['calibratio
 export interface FaceCutoffs {
   /** What the detectors use: today's calibration, kept near the driver's usual values. */
   profile: CalibrationProfile;
-  /** 'today': this trip's calibration alone (fewer than cutoffMinTrips stored). */
+  /** 'today': this trip's calibration alone (fewer than learning().cutoffTrips stored). */
   source: 'today' | 'usual';
   /** Today's measurement was outside the band and was pulled back to it. */
   adjusted: boolean;
@@ -38,7 +39,7 @@ export function faceCutoffs(
   history: CalibrationHistory | null | undefined,
 ): FaceCutoffs {
   const trips = history ? Math.min(history.earOpen.length, history.marClosed.length) : 0;
-  if (!history || trips < P.cutoffMinTrips)
+  if (!history || trips < learning().cutoffTrips)
     return {
       profile: cal,
       source: 'today',

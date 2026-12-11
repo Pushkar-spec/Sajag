@@ -12,6 +12,7 @@
  * - adaptive alerts live in the Alert Manager (delivery only).
  */
 import { intelligenceConfig, type SajagFeatureFlags } from '../config/intelligence';
+import { trendShortWindowMs } from '../config/learning';
 import * as T from '../config/thresholds';
 import { buildContext, ContinuityTracker, type ContextInputs } from '../context/contextProvider';
 import { evaluateContext, type ContextResult } from '../context/contextEngine';
@@ -258,7 +259,7 @@ export class IntelligenceHub {
   /** Optional personal evidence: recent median blink length vs this driver's active baseline. */
   private liveBlinkZ(t: number, now: Date): number | null {
     if (!this.flags.personalizedBaseline || !this.trend) return null;
-    const recent = this.trend.windows.blinks.filter((b) => b.t > t - TR.shortWindowMs).map((b) => b.ms);
+    const recent = this.trend.windows.blinks.filter((b) => b.t > t - trendShortWindowMs()).map((b) => b.ms);
     if (recent.length < 10) return null;
     return liveZ(this.deps.baseline, 'blink_duration_ms', trimmedMean(recent), recent.length, now);
   }

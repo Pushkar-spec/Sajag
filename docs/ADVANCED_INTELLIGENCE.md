@@ -60,7 +60,30 @@ The 97 tests that existed on `main` pass unchanged.
 3. Turn on *Show debug values*: the drive screen shows baseline status, trend status / score / coverage, the context multiplier and its inputs, and any capability errors.
 4. Trip summary: *Sajag insights (beta)* shows the personal comparison (when active), the trend outcome and the context used.
 
-For a demo, the trend needs **about 10 minutes** of face data before it can say anything; use a long replay rather than a live 3-minute demo.
+For a demo, the trend needs **about 10 minutes** of face data before it can say anything (by default); use a long replay, or shorten it under *Settings → Learning times*.
+
+### Learning times (Settings, since 11 Dec, Patil's request)
+
+`app/src/config/learning.ts`, set in *Settings → Learning times*, applied at the start of each trip. Defaults are the values above. None of them changes an alarm limit, a safety override or the ladder.
+
+| Setting | Choices | Default | What it changes |
+| :-- | :-- | :-- | :-- |
+| Fatigue trend starts after | 2, 4, 6, 8, 10 min | 10 | The two halves the trend compares (recent half vs the half before; the span kept is 1.5 × this) |
+| Gap between trend reminders | 2, 5, 10 min | 10 | Least time between two spoken trend prompts |
+| Trips before a driver's profile is used | 1–5 | 5 | Trips before a metric is trusted (provisional from min(2, this)); read when used, so it applies to stored profiles at once |
+| Trips before eye and yawn memory is used | 1–5 | 5 | Stored calibrations before `faceCutoffs` keeps a new one near the usual |
+
+Simulation, 11 Dec (60 alert + 60 tiring drivers per row, held-out seeds; simulated faces only):
+
+| Trend starts after | Spoken warnings per hour, alert drivers | Tiring drivers warned before severe | Median lead |
+| :-- | :-- | :-- | :-- |
+| 10 min | 0.08 | 51/60 | 3.1 min |
+| 8 min | 0.05 | 49/60 | 2.5 min |
+| 6 min | 0.00 | 48/60 | 2.3 min |
+| 4 min | 0.03 | 45/60 | 2.3 min |
+| 2 min | 0.00 | 15/60 | 1.9 min |
+
+Shorter windows do not add false warnings here (the count tests scale with the window), but they see too little change to catch a slow rise: 2 min is for a demo only. Trusting a profile after 1, 2, 3 or 5 trips gave 1–2/40 false insights and 37–40/40 drowsier trips flagged, but the simulator's day-to-day variation is mild (EAR ±3 %, blink length ±10 %), so on real drivers fewer trips will mean more false insights than this.
 
 ## 5. Not done / open
 

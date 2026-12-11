@@ -12,7 +12,8 @@ import type { Settings } from '../sync/db';
 import type { SignalSource } from '../sources/SampleBus';
 import type { ReplaySource } from '../sources/ReplaySource';
 import type { TripSummary } from '../types';
-import { intelligenceConfig, resolveFlags } from '../config/intelligence';
+import { resolveFlags } from '../config/intelligence';
+import { learning } from '../config/learning';
 import type { TripIntelligence } from '../intelligence/tripIntelligence';
 import type { DriverChoice } from './Home';
 import { Gauge } from './Gauge';
@@ -48,6 +49,7 @@ export function DriveScreen({
     const s = new DriveSession({
       source,
       ownerName: settings.driverName,
+      learning: settings.learning,
       language: settings.language,
       onView: setView,
       onSos: (state, tripId, pos) => {
@@ -390,7 +392,7 @@ function DebugPanel({ view }: { view: SessionView }) {
           open eye today {view.cutoffs.todayEarOpen.toFixed(3)}
           {view.cutoffs.usualEarOpen != null
             ? ` usual ${view.cutoffs.usualEarOpen.toFixed(3)}${view.cutoffs.adjusted ? ' (adjusted)' : ''}`
-            : ` (learning ${view.cutoffs.trips}/${intelligenceConfig.personalization.cutoffMinTrips} trips)`}
+            : ` (learning ${view.cutoffs.trips}/${learning().cutoffTrips} trips)`}
         </span>
       )}
       <IntelDebug view={view} />

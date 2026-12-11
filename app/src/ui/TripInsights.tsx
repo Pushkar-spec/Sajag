@@ -5,9 +5,10 @@
  */
 import type { TripIntelligence } from '../intelligence/tripIntelligence';
 import { METRICS, type MetricId } from '../personalization/metrics';
+import { learning } from '../config/learning';
 
 const TREND_LABEL: Record<string, string> = {
-  insufficient_data: 'Not enough data (needs about 10 minutes with your face in view)',
+  insufficient_data: 'Not enough data (needs about {min} minutes with your face in view)',
   stable: 'Stable: no sustained rise in fatigue signs',
   worsening: 'Fatigue signs were rising',
   persistent: 'Fatigue signs stayed high',
@@ -58,7 +59,8 @@ export function TripInsights({ intel }: { intel: TripIntelligence }) {
         <div className="mb-3">
           <h3 className="text-xs uppercase text-slate-400">Fatigue trend</h3>
           <p className="text-slate-300">
-            {TREND_LABEL[intel.trend.finalStatus]}. Highest trend score {intel.trend.maxScore}/100
+            {TREND_LABEL[intel.trend.finalStatus]?.replace('{min}', String(learning().trendStartMin))}.
+            Highest trend score {intel.trend.maxScore}/100
             {intel.trend.prompts ? `, ${intel.trend.prompts} break suggestion(s)` : ''}.
           </p>
           {intel.trend.transitions.some((t) => t.to === 'worsening' || t.to === 'persistent') && (

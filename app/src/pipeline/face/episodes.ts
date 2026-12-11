@@ -12,7 +12,15 @@ import type { CalibrationProfile, DetectorEvent, FaceFeatures } from '../../type
 
 export interface FaceContext {
   speedKmh: number | null;
-  profile: Pick<CalibrationProfile, 'earClosedThreshold' | 'marClosed' | 'neutralYawDeg' | 'neutralPitchDeg'>;
+  profile: Pick<
+    CalibrationProfile,
+    | 'earClosedThreshold'
+    | 'marClosed'
+    | 'neutralYawDeg'
+    | 'neutralPitchDeg'
+    | 'neutralRollDeg'
+    | 'eyeModelThreshold'
+  >;
   newId?: () => string;
 }
 
@@ -39,6 +47,17 @@ export interface FaceState {
   nodTimes: number[];
   microsleepTimes: number[];
   lastT: number;
+  /** Last frame with a face, last closed-eye frame and last sideways-tilt frame (head drop). */
+  lastFaceT: number;
+  lastClosedT: number;
+  lastTiltT: number;
+  /** First open-eye frame during a closure (the closure ends after CLOSURE_REOPEN_MS open). */
+  openSince: number | null;
+  /**
+   * The most recent finished eye closure of any length (read-only for observers such as the
+   * personal baseline; it has no effect on detection).
+   */
+  lastClosureEnded: { id: string; start: number; end: number } | null;
 }
 
 export function createFaceState(): FaceState {
@@ -57,13 +76,31 @@ export function createFaceState(): FaceState {
     nodTimes: [],
     microsleepTimes: [],
     lastT: 0,
+    lastFaceT: -Infinity,
+    lastClosedT: -Infinity,
+    lastTiltT: -Infinity,
+    openSince: null,
+    lastClosureEnded: null,
   };
 }
 
-export function isEyeClosed(f: FaceFeatures, threshold: number): boolean {
+/**
+ * Eye closure: the EAR rule decides; the eye-state model (when calibrated for this driver) is a
+ * second opinion that can only veto a borderline closure such as a squint, a smile or a glance
+ * at the dashboard. A clear closure (EAR far below the threshold) stands whatever the model
+ * says, so a model miss can never hide a microsleep. The model only votes when the head is
+ * near-frontal (`modelUsable`), because it was trained on upright eyes.
+ */
+export function isEyeClosed(
+  f: FaceFeatures,
+  threshold: number,
+  modelThreshold: number | null = null,
+  modelUsable = true,
+): boolean {
   const ruleClosed = f.ear < threshold;
-  if (f.pEyesClosed == null) return ruleClosed;
-  return 0.5 * (ruleClosed ? 1 : 0) + 0.5 * f.pEyesClosed >= 0.5;
+  if (!ruleClosed || f.pEyesClosed == null || modelThreshold == null || !modelUsable) return ruleClosed;
+  if (f.ear < T.EYE_MODEL_CLEAR_CLOSURE_RATIO * threshold) return true;
+  return f.pEyesClosed >= modelThreshold;
 }
 
 function pushPerclos(s: FaceState, t: number, closed: boolean) {
@@ -149,8 +186,21 @@ export function stepFace(s: FaceState, f: FaceFeatures, ctx: FaceContext): Detec
       out.push(...closeEpisode(s.faceLost, 'face_lost', t));
       s.faceLost = null;
     }
-    // Without a face, eye/mouth episodes are unknown: end them without emitting new ones.
-    if (s.closure) out.push(...endClosure(s, t));
+    // Head drop: the face vanished right after closed eyes or a big sideways / forward head
+    // drop, which is how a driver nodding off often leaves the camera's view. Treat the eyes as
+    // still closed, so the microsleep fires at 2 s. Otherwise eye state is unknown: end it.
+    const eyesWereClosed =
+      s.closure != null &&
+      s.lastFaceT - s.lastClosedT <= T.HEAD_DROP_RECENT_MS &&
+      s.lastClosedT - s.closure.start >= T.HEAD_DROP_MIN_CLOSED_MS;
+    const headDrop = eyesWereClosed || s.lastFaceT - s.lastTiltT <= T.HEAD_DROP_RECENT_MS;
+    if (headDrop) {
+      s.openSince = null;
+      out.push(...continueClosure(s, t, newId));
+    } else if (s.closure) {
+      out.push(...endClosure(s, s.openSince ?? t));
+      s.openSince = null;
+    }
     s.yawn = null;
     s.nod = null;
     return out;
@@ -160,21 +210,37 @@ export function stepFace(s: FaceState, f: FaceFeatures, ctx: FaceContext): Detec
     s.faceLost = null;
   }
 
+  // ---- Head pose relative to neutral ----
+  const yawRel = f.yawDeg - ctx.profile.neutralYawDeg;
+  const pitchRel = f.pitchDeg - ctx.profile.neutralPitchDeg;
+  const rollRel = f.rollDeg - (ctx.profile.neutralRollDeg ?? 0);
+
   // ---- Eye closure: long blink / microsleep + PERCLOS ----
-  const closed = isEyeClosed(f, ctx.profile.earClosedThreshold);
+  const frontal =
+    Math.abs(rollRel) <= T.EYE_MODEL_MAX_ROLL_DEG &&
+    Math.abs(yawRel) <= T.EYE_MODEL_MAX_YAW_DEG &&
+    Math.abs(pitchRel) <= T.EYE_MODEL_MAX_PITCH_DEG;
+  const closed = isEyeClosed(
+    f,
+    ctx.profile.earClosedThreshold,
+    ctx.profile.eyeModelThreshold ?? null,
+    frontal,
+  );
+  s.lastFaceT = t;
+  if (closed) s.lastClosedT = t;
+  if (Math.abs(rollRel) >= T.HEAD_DROP_ROLL_DEG || pitchRel <= -T.HEAD_DROP_PITCH_DEG) s.lastTiltT = t;
   pushPerclos(s, t, closed);
   if (closed) {
-    if (!s.closure) s.closure = { id: newId(), start: t, peak: 0, emitted: false };
-    const d = t - s.closure.start;
-    s.closure.peak = d;
-    if (d >= T.MICROSLEEP_MS) {
-      if (!s.closure.emitted) s.microsleepTimes.push(s.closure.start);
-      s.closure.emitted = true;
-      // Emit immediately at 2 s so the alarm is not delayed until the eyes reopen.
-      out.push(ev(s.closure, 'microsleep', t, d / (2 * T.MICROSLEEP_MS), false));
-    }
+    s.openSince = null;
+    out.push(...continueClosure(s, t, newId));
   } else if (s.closure) {
-    out.push(...endClosure(s, t));
+    // A closure ends once the eyes have looked open for CLOSURE_REOPEN_MS (its end is the
+    // first open frame), so a flickering landmark cannot split one microsleep into blinks.
+    s.openSince ??= t;
+    if (t - s.openSince >= T.CLOSURE_REOPEN_MS) {
+      out.push(...endClosure(s, s.openSince));
+      s.openSince = null;
+    }
   }
 
   // ---- Yawn ----
@@ -192,10 +258,6 @@ export function stepFace(s: FaceState, f: FaceFeatures, ctx: FaceContext): Detec
     if (s.yawn.emitted) out.push(ev(s.yawn, 'yawn', t, 0.5, true));
     s.yawn = null;
   }
-
-  // ---- Head pose relative to neutral ----
-  const yawRel = f.yawDeg - ctx.profile.neutralYawDeg;
-  const pitchRel = f.pitchDeg - ctx.profile.neutralPitchDeg;
 
   // Head nod: pitch drops > 15° below neutral and recovers within 2 s.
   if (pitchRel < -T.HEAD_NOD_PITCH_DEG) {
@@ -233,9 +295,22 @@ function closeEpisode(e: Episode, type: DetectorEvent['type'], t: number): Detec
   return [ev(e, type, t, (t - e.start) / (2 * T.OVERRIDE_LOOK_AWAY_MS), true)];
 }
 
+/** Eyes (still) closed at `t`: start or extend the closure; emit the microsleep from 2 s. */
+function continueClosure(s: FaceState, t: number, newId: () => string): DetectorEvent[] {
+  if (!s.closure) s.closure = { id: newId(), start: t, peak: 0, emitted: false };
+  const d = t - s.closure.start;
+  s.closure.peak = d;
+  if (d < T.MICROSLEEP_MS) return [];
+  if (!s.closure.emitted) s.microsleepTimes.push(s.closure.start);
+  s.closure.emitted = true;
+  // Emit immediately at 2 s so the alarm is not delayed until the eyes reopen.
+  return [ev(s.closure, 'microsleep', t, d / (2 * T.MICROSLEEP_MS), false)];
+}
+
 function endClosure(s: FaceState, t: number): DetectorEvent[] {
   const c = s.closure!;
   s.closure = null;
+  s.lastClosureEnded = { id: c.id, start: c.start, end: t };
   const d = t - c.start;
   if (d >= T.MICROSLEEP_MS) return [ev(c, 'microsleep', t, d / (2 * T.MICROSLEEP_MS), true)];
   if (d >= T.LONG_BLINK_MS) {

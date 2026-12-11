@@ -3,14 +3,18 @@ import { EVENT_LABELS } from '../config/i18n';
 import { tipFor, topReasons } from '../fusion/tripSummary';
 import type { TripSummary } from '../types';
 import { download } from '../sources/SessionRecorder';
+import type { TripIntelligence } from '../intelligence/tripIntelligence';
+import { TripInsights } from './TripInsights';
 
 export function SummaryScreen({
   summary,
   report,
+  intelligence,
   onDone,
 }: {
   summary: TripSummary;
   report?: unknown;
+  intelligence?: TripIntelligence | null;
   onDone: () => void;
 }) {
   const s = summary;
@@ -46,6 +50,7 @@ export function SummaryScreen({
         )}
       </section>
       <p className="rounded-xl bg-emerald-900/40 p-4 text-sm text-emerald-100">{tipFor(s.counts)}</p>
+      {intelligence && <TripInsights intel={intelligence} />}
       {report != null && (
         <button
           className="rounded-xl bg-indigo-600 p-3 font-semibold"

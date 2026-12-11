@@ -17,6 +17,7 @@ Runs after the phone is mounted, with the car still and the driver looking at th
 | `marClosed` | Median MAR | Yawn threshold |
 | `neutralYaw`, `neutralPitch` | Median head pose | Look-away and nod detection |
 | `gravityPhone` | Mean of `accelerationIncludingGravity`, normalised | Axis fix (up axis) |
+| `eyeModelThreshold` | `max(0.545, 95th percentile of p_closed + 0.05)`; null (model off) if above 0.95 or < 20 model outputs | Eye-state model's personal threshold |
 
 **Quality gates:** face found in ≥ 70% of frames, speed < 2 km/h, accelerometer variance low. Otherwise retry with a voice hint ("Please face the road", "Please stop the car to calibrate"). The forward axis is learned automatically on the first clear acceleration from a stop.
 
@@ -43,7 +44,14 @@ MAR = mean(|82 − 87|, |13 − 14|, |312 − 317|) / |78 − 308|
 
 **Eye closed** for a frame:
 - Rules only: `EAR < earClosedThreshold`
-- With model: `0.5 · [EAR < threshold] + 0.5 · p_closed ≥ 0.5`
+- With the eye-state model (calibrated for this driver): the rule decides, the model can only
+  veto a borderline closure.
+  - `EAR ≥ earClosedThreshold` → open (the model never adds a closure).
+  - `EAR < 0.75 × earClosedThreshold` → closed (a clear closure stands, so a model miss can
+    never hide a microsleep).
+  - otherwise (squint, smile) → closed only if `p_closed ≥ eyeModelThreshold`.
+  - The model only votes when the head is near-frontal (|roll| ≤ 20°, |yaw| ≤ 25°, |pitch| ≤ 20°
+    from neutral): it was trained on upright eyes. A tilted or dropped head uses EAR alone.
 
 ---
 
@@ -53,12 +61,22 @@ MAR = mean(|82 − 87|, |13 − 14|, |312 − 317|) / |78 − 308|
 | :--- | :--- | :--- |
 | Normal blink | Eyes closed < 400 ms | Ignored |
 | `long_blink` | Eyes closed ≥ 1000 ms and < 2000 ms | The deck's "long blink 1.8 s" example |
-| `microsleep` | Eyes closed ≥ 2000 ms | Safety override (see §6) |
+| `microsleep` | Eyes closed ≥ 2000 ms | Safety override (see §6). Includes a **head drop**: see below |
 | PERCLOS | % of frames with eyes closed over the last 60 s | Drowsy ≥ 15%, severe ≥ 30% |
 | `yawn` | `MAR > marClosed + 0.35` (or `p_yawn > 0.7`) for ≥ 2 s | Counted per 5 min |
 | `head_nod` | Pitch drops > 15° below neutral and recovers within 2 s | Counted per 5 min |
 | `look_away` | `|yaw| > 30°` or pitch < −25° (looking down at a phone) for ≥ 2 s | Only when speed > 10 km/h |
 | `face_lost` | No face for ≥ 2 s | Only when speed > 10 km/h |
+
+**Head drop (phone test, 6 Dec):** a driver nodding off often tips the head sideways or forward
+until the camera loses the face. If the face disappears within 0.7 s of eyes that had been closed
+for ≥ 0.3 s, or of a head tilt |roll| ≥ 25° or pitch ≤ −25° from neutral, the eyes are treated
+as still closed while the face is missing, so the `microsleep` fires 2 s after the eyes closed
+(or the face vanished), at any speed. A face lost after an upright, open-eyed frame (turning to a
+mirror) stays a `face_lost` distraction.
+
+**Flicker:** a closure ends only after the eyes have looked open for 0.3 s (its end time is the
+first open frame), so landmark jitter on heavy eyelids cannot split one microsleep into blinks.
 
 ---
 
@@ -115,6 +133,8 @@ long_trip = 1.10 after 2 h of continuous driving
 
 Examples: F = 60, D = 0 → R = 60. F = 60, D = 60 → R = 90 ("a sleepy driver who is also swerving is an emergency").
 
+The night and long-trip factors are defined once in `fusion/scores.ts` (`nightFactor`, `longTripFactor`). With the beta *context* flag on, the context engine applies the same two factors (with explanations); the values do not change and context can never lower R. See `ADVANCED_INTELLIGENCE.md`.
+
 **Agreement** (from the deck's risk table: "both signals must agree before an alarm"):
 `agree = F ≥ 40 AND D ≥ 30` at any point in the last 30 s.
 
@@ -133,14 +153,20 @@ Examples: F = 60, D = 0 → R = 60. F = 60, D = 60 → R = 90 ("a sleepy driver 
 | **L0** Monitoring | R < 40 | Green status, no sound |
 | **L1** Soft alert | R ≥ 40 | Soft beep + short voice prompt. **Single-signal risk is capped at L1.** |
 | **L2** Alarm | (R ≥ 60 AND agree) OR a safety override | Loud alarm + vibration + full-screen red with large **I'M OK** button |
-| **L3** Rest stop | Two L2 within 15 min, OR R ≥ 75 for 30 s, OR PERCLOS ≥ 30%, OR three L1 within 10 min, OR > 2.5 h driving with F ≥ 40 | Voice: "Take a break, rest stop in N km" with the nearest cached fuel station / rest area / dhaba from OSM; else "Please stop at the next safe place" |
-| **L4** SOS | L2/L3 active and no I'm OK within 30 s, OR a second microsleep within 10 min | 10 s on-screen + voice countdown ("Alerting your family in 10 seconds, press I'm OK to cancel"), then SOS to linked family / fleet via backend; offline fallback is a pre-filled SMS |
+| **L3** Rest stop | Two L2 within 15 min, OR R ≥ 75 for 30 s (with F ≥ 75 or agreement), OR PERCLOS ≥ 30%, OR three L1 within 10 min (with F ≥ 40 or agreement), OR > 2.5 h driving with F ≥ 40 | Voice: "Take a break, rest stop in N km" with the nearest cached fuel station / rest area / dhaba from OSM; else "Please stop at the next safe place" |
+| **L4** SOS | L2/L3 active and no I'm OK within 15 s, OR three alarms (L2+) within 5 min, OR a second microsleep within 10 min | 10 s on-screen + voice countdown ("Alerting your family in 10 seconds, press I'm OK to cancel"), then SOS to linked family / fleet via backend; offline fallback is a pre-filled SMS |
 
-**I'm OK button:** clears the current alarm, logs `im_ok`, and starts a 2-minute cooldown **at that level only** (a higher level can still fire). Three I'm OK presses within 20 minutes force an L3 rest-stop suggestion.
+**I'm OK button:** clears the current alarm, logs `im_ok`, and starts a 2-minute cooldown **for that level and every level below it** (a higher level can still fire). The cooldown only mutes the risk the driver already acknowledged: **any new risk event** after the press ends it, and the next voice prompt is spoken even within 60 s. New evidence = a new face episode (long blink, microsleep, yawn, nod, look-away, face lost), a new driving event (harsh brake, rapid acceleration, sharp turn, swerve), a new speeding episode, or speeding still going 60 s after its last cue or the press. Three I'm OK presses within 20 minutes force an L3 rest-stop suggestion.
+
+**Driving and speeding alone stay at L1:** they give a beep and a voice ("Please drive smoothly", "You are over the speed limit"), repeated for each new event and once a minute while speeding continues, but never a siren or an SOS. They reach L2+ only together with fatigue (the agreement rule).
 
 **Hysteresis & cooldowns:** a level clears only after R stays 10 points below its trigger for 10 s. The same voice prompt does not repeat within 60 s at L1. L2 alarms are never suppressed by cooldowns.
 
-**Parked:** when speed < 5 km/h for > 30 s, camera-only alerts are capped at L1 (except in replay mode).
+**Parked:** when speed < 5 km/h for > 30 s, camera-only alerts are capped at L1 (except in replay mode): resting in a parked car is what we want, so there is no siren. At L1, each new risk event repeats the beep (at most one cue per 5 s) and the voice (at most once a minute). To test the moving behaviour at a desk, use Settings → simulate speed.
+
+**No face in view:** separate from the scores and the ladder, so it works parked and right after I'M OK. When the camera sees no face for 2 s while moving (> 10 km/h) or 3 s otherwise, the phone gives two low beeps, says `face_missing` and shows a banner. It repeats every 15 s while the face stays missing (parked: at most 3 times, the driver may have left the car). The face must be back for 1 s before a new absence counts, so landmark flicker does not restart it. The spoken warning waits for any alert sentence in progress, and is skipped during the SOS countdown.
+
+**SOS recipients:** the SOS goes to linked family / fleet viewers through the backend (dashboard) and, with no tap, to every Telegram contact who opted in to this driver (backend/README.md, "Telegram SOS alerts"). The SOS screen also offers *Text family*, *Text emergency service* and *Call emergency service* buttons for the numbers in Settings: a web app cannot send an SMS or place a call without a tap. Sajag never dials 108 / 112 on its own; for demos the "emergency service" number is a teammate's phone.
 
 **Implementation notes (app/src/alerts/ladder.ts):**
 - The I'm OK cooldown suppresses agreement-based re-entry at that level for 2 minutes; a safety override still fires during the cooldown ("L2 alarms are never suppressed by cooldowns").
@@ -156,8 +182,8 @@ stateDiagram-v2
     L0 --> L2: override
     L2 --> L3: repeated L2 / sustained R ≥ 75
     L1 --> L3: three L1 in 10 min
-    L2 --> L4: no I'm OK in 30 s
-    L3 --> L4: no I'm OK in 30 s
+    L2 --> L4: no I'm OK in 15 s, or 3 alarms in 5 min
+    L3 --> L4: no I'm OK in 15 s
     L2 --> L0: I'm OK + R falls
     L3 --> L0: trip paused / R falls
     L4 --> L0: SOS sent, driver stops
@@ -178,6 +204,7 @@ Pre-recorded clips, one file per key per language. Kannada and Hindi clips are r
 | `l2_alarm` | "Wake up! Press I'm OK." | "जागिए! 'मैं ठीक हूँ' दबाइए।" |
 | `l3_rest` | "Take a break. Rest stop in {n} kilometres." | "थोड़ा आराम कीजिए। {n} किलोमीटर पर रुकने की जगह है।" |
 | `l4_countdown` | "Alerting your family in 10 seconds. Press I'm OK to cancel." | "10 सेकंड में आपके परिवार को सूचना भेजी जाएगी। रद्द करने के लिए 'मैं ठीक हूँ' दबाइए।" |
+| `face_missing` | "I can't see your face. Please look at the road and check the phone camera." | "मुझे आपका चेहरा नहीं दिख रहा। कृपया सड़क की ओर देखें और फ़ोन का कैमरा जाँचें।" (to be checked by a native speaker) |
 
 Kannada column: to be written and recorded by a native speaker; do not machine-translate safety prompts without review.
 
@@ -202,5 +229,8 @@ Shown at the end of each trip with the top three reasons and one tip, and synced
 - A synthetic 1.8 s eye closure produces exactly one `long_blink` and no `microsleep`.
 - F = 60, D = 60 gives R = 90 and L2; F = 80, D = 0 stays at L1 unless an override fires.
 - Microsleep at 50 km/h reaches L2 within 2.3 s of eye closure, with no driving events.
-- No I'm OK for 30 s at L2 starts the L4 countdown; pressing I'm OK during the countdown cancels SOS.
+- No I'm OK for 15 s at L2 starts the L4 countdown; pressing I'm OK during the countdown cancels SOS.
+- No face for 2 s while moving (3 s parked) gives one `face_missing` warning, repeated every 15 s; gaps under 2 s and one-frame flickers do not.
+- After I'M OK, a new harsh brake is announced again, and speeding that continues is announced again about a minute after the press.
+- Speeding or driving events alone never go past L1 (no siren, no SOS countdown).
 - A pothole fixture (`a_up` spike, short `a_fwd` dip) does not produce `harsh_brake` when the CNN is loaded.

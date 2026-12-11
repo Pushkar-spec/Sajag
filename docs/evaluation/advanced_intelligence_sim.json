@@ -1,0 +1,40 @@
+{
+ "n": 100,
+ "generatedAt": "2026-12-10T15:17:55.856Z",
+ "trendAlert": {
+  "trips": 100,
+  "hours": 66.7,
+  "spokenWarningsPerHour": 0,
+  "worseningPerHour": 0
+ },
+ "trendFatigue": {
+  "trips": 100,
+  "detectedBeforeSevere": "86/100",
+  "recall": 86,
+  "leadMinMedian": 3.1,
+  "leadMinP10": 0.7,
+  "leadMinP90": 6.5,
+  "warningsBeforeOnset": 2,
+  "minutesBeforeExistingFirstAlarmAfterOnsetMedian": -0.4,
+  "warnedBeforeExistingAlarm": "47/100",
+  "tripsWithDetectorMicrosleepBeforeOnset": "19/100"
+ },
+ "baseline": {
+  "drivers": 100,
+  "activeAfter6Trips": 100,
+  "normalTripsWithFalseInsight": "1/100",
+  "drowsyTripsDetected": "94/100",
+  "otherDriversNormalTripFlagged": "36/99"
+ },
+ "memory": {
+  "trendTicksKept": 180,
+  "trendBlinksKept": 160
+ },
+ "efficiency": {
+  "simulatedMinutes": 150,
+  "engineUsPerFrameOff": 2.8,
+  "engineUsPerFrameAllOn": 3.9,
+  "addedUsPerFrame": 1,
+  "note": "Node on the cloud container; excludes MediaPipe (the dominant cost on a phone)."
+ }
+}

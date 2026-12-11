@@ -170,6 +170,12 @@ sequenceDiagram
 
 ---
 
+## 5b. Advanced Driver Intelligence (beta, flags off by default)
+
+Personal baseline, fatigue trend, context and adaptive alert delivery plug into the Engine through one `IntelligenceHub`, after the detectors and before the ladder. They add evidence, explanations and a soft rest prompt; they never add a detector, a second score or a second alert ladder, and a failing capability falls back to the existing behaviour. Everything stays on the phone. Details and the tested safety contract: [`ADVANCED_INTELLIGENCE.md`](ADVANCED_INTELLIGENCE.md).
+
+---
+
 ## 6. Phase 2: In-Car (out of hackathon scope, shapes design)
 
 | Phase 1 · phone limitation | Phase 2 · in-car fix | Design choice today |

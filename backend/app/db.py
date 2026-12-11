@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     DateTime,
     Float,
@@ -118,6 +119,27 @@ class Sos(Base):
     acked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     acked_by: Mapped[str | None] = mapped_column(ForeignKey("viewers.id", ondelete="SET NULL"))
     __table_args__ = (Index("idx_sos_device_open", "device_id", "acked_at"),)
+
+
+class TelegramInvite(Base):
+    """A code the driver shares (t.me/<bot>?start=<code>) so a contact can opt in to their SOS alerts."""
+
+    __tablename__ = "telegram_invites"
+    code: Mapped[str] = mapped_column(String(32), primary_key=True)
+    device_id: Mapped[str] = mapped_column(ForeignKey("devices.id", ondelete="CASCADE"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TelegramContact(Base):
+    """A Telegram chat that opted in to a driver's SOS alerts (by pressing Start on an invite)."""
+
+    __tablename__ = "telegram_contacts"
+    device_id: Mapped[str] = mapped_column(ForeignKey("devices.id", ondelete="CASCADE"), primary_key=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    __table_args__ = (Index("idx_telegram_contacts_chat", "chat_id"),)
 
 
 class Database:

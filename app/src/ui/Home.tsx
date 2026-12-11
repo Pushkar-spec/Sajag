@@ -6,11 +6,24 @@ import { listTrips, type Settings } from '../sync/db';
 import type { SignalSource } from '../sources/SampleBus';
 import type { TripSummary } from '../types';
 import { CloudSettings } from './CloudSettings';
+import { IntelligenceSettings } from './IntelligenceSettings';
+import { resolveFlags } from '../config/intelligence';
+import { listBaselines } from '../personalization/baselineRepository';
+import type { PersonalBaselineProfile } from '../types';
+
+/** Who is driving, for the personal baseline (explicit choice; Sajag never recognises faces). */
+export interface DriverChoice {
+  baselineProfileId: string | null;
+  driverConfirmed: boolean;
+}
+
+/** Commit of this build (set by the deploy's build command), shown so testers can tell builds apart. */
+const BUILD: string = import.meta.env.VITE_BUILD || 'dev';
 
 export function Home(props: {
   settings: Settings;
   onSettings: (s: Settings) => void;
-  onStart: (source: SignalSource) => void;
+  onStart: (source: SignalSource, driver: DriverChoice) => void;
   onReplay: () => void;
   onEditConsent: () => void;
   onOpenTrip: (t: TripSummary) => void;
@@ -18,6 +31,7 @@ export function Home(props: {
   const { settings } = props;
   const [trips, setTrips] = useState<TripSummary[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
+  const [chooser, setChooser] = useState<PersonalBaselineProfile[] | null>(null);
 
   useEffect(() => {
     listTrips()
@@ -25,7 +39,24 @@ export function Home(props: {
       .catch(() => undefined);
   }, []);
 
+  /** Start tap: with more than one local driver profile, ask who is driving first. */
   const start = async () => {
+    if (resolveFlags(settings.intelligence).personalizedBaseline) {
+      const profiles = await listBaselines().catch(() => []);
+      if (profiles.length > 1) {
+        setChooser(profiles);
+        return;
+      }
+      const only = profiles[0];
+      return begin({ baselineProfileId: only?.profileId ?? null, driverConfirmed: !!only });
+    }
+    return begin({ baselineProfileId: null, driverConfirmed: false });
+  };
+
+  const begin = async (driver: DriverChoice) => {
+    setChooser(null);
+    if (driver.baselineProfileId && driver.baselineProfileId !== settings.activeBaselineProfileId)
+      props.onSettings({ ...settings, activeBaselineProfileId: driver.baselineProfileId });
     // Must run inside the tap handler: audio unlock and iOS motion permission need a user gesture.
     primeAudio();
     const motionOk = await requestMotionPermission();
@@ -34,7 +65,7 @@ export function Home(props: {
       setMsg('Sajag needs HTTPS for the camera and sensors. Open it from an https:// address.');
       return;
     }
-    props.onStart(new LiveSource({ simulatedSpeedKmh: settings.simulatedSpeedKmh }));
+    props.onStart(new LiveSource({ simulatedSpeedKmh: settings.simulatedSpeedKmh }), driver);
   };
 
   return (
@@ -49,9 +80,30 @@ export function Home(props: {
         for 10 seconds while the car is still, then starts watching.
       </div>
 
-      <button className="rounded-2xl bg-emerald-500 p-6 text-2xl font-bold text-slate-900" onClick={start}>
-        Start drive
-      </button>
+      {chooser ? (
+        <div className="flex flex-col gap-2 rounded-2xl bg-slate-800 p-4">
+          <p className="font-semibold">Who is driving?</p>
+          {chooser.map((p) => (
+            <button
+              key={p.profileId}
+              className="rounded-xl bg-emerald-500 p-4 text-xl font-bold text-slate-900"
+              onClick={() => void begin({ baselineProfileId: p.profileId, driverConfirmed: true })}
+            >
+              {p.driverLocalId}
+            </button>
+          ))}
+          <button
+            className="rounded-xl bg-slate-700 p-3"
+            onClick={() => void begin({ baselineProfileId: null, driverConfirmed: false })}
+          >
+            Someone else (do not learn from this trip)
+          </button>
+        </div>
+      ) : (
+        <button className="rounded-2xl bg-emerald-500 p-6 text-2xl font-bold text-slate-900" onClick={start}>
+          Start drive
+        </button>
+      )}
       <button className="rounded-xl bg-slate-700 p-4 text-lg" onClick={props.onReplay}>
         Replay a recorded session
       </button>
@@ -78,10 +130,25 @@ export function Home(props: {
               }
             >
               <option value="">Off</option>
+              <option value="0">0 km/h (parked)</option>
               <option value="30">30 km/h</option>
               <option value="50">50 km/h</option>
               <option value="80">80 km/h</option>
             </select>
+          </label>
+          <label className="flex items-center justify-between gap-3">
+            <span>
+              AI eye check (beta)
+              <span className="block text-xs text-slate-400">
+                An on-phone model double-checks eye closures to cut false alarms. Off = rules only.
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              className="h-5 w-5"
+              checked={settings.eyeModel !== false}
+              onChange={(e) => props.onSettings({ ...settings, eyeModel: e.target.checked })}
+            />
           </label>
           <label className="flex items-center justify-between">
             Show debug values (EAR, MAR, head pose, g-force)
@@ -106,6 +173,10 @@ export function Home(props: {
               onChange={(e) => props.onSettings({ ...settings, allowReplaySos: e.target.checked })}
             />
           </label>
+          <div className="rounded-lg border border-slate-700 p-3">
+            <div className="mb-2 font-semibold">Advanced intelligence (beta)</div>
+            <IntelligenceSettings settings={settings} onChange={props.onSettings} />
+          </div>
           <div className="rounded-lg border border-slate-700 p-3">
             <div className="mb-2 font-semibold">Sajag cloud (family / fleet)</div>
             <CloudSettings settings={settings} onChange={props.onSettings} />
@@ -138,6 +209,7 @@ export function Home(props: {
           ))}
         </ul>
       </section>
+      <p className="mt-auto text-center text-xs text-slate-500">Build {BUILD}</p>
     </div>
   );
 }

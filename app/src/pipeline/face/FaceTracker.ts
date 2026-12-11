@@ -5,6 +5,7 @@
  */
 import { FaceLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
 import type { FaceFeatures } from '../../types';
+import type { EyeStateModel } from './EyeStateModel';
 import { ear, headPoseFromMatrix, mar } from './features';
 
 export class FaceTracker {
@@ -12,6 +13,8 @@ export class FaceTracker {
   private lastMpT = 0;
   private frameTimes: number[] = [];
   delegate: 'GPU' | 'CPU' = 'GPU';
+  /** Optional eye-state model (second opinion on eye closure); null = rules only. */
+  eyeModel: EyeStateModel | null = null;
 
   async init(): Promise<void> {
     const base = import.meta.env.BASE_URL;
@@ -73,7 +76,7 @@ export class FaceTracker {
       ear: ear(pts, aspect),
       mar: mar(pts, aspect),
       ...pose,
-      pEyesClosed: null,
+      pEyesClosed: this.eyeModel?.predict(video, video.videoWidth, video.videoHeight, pts, t) ?? null,
       pYawn: null,
     };
   }

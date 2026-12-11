@@ -51,8 +51,8 @@
     "eye_state": {
       "path": "models/eye_state/model.json",
       "format": "tfjs_graph_model",
-      "version": "2026.12.05",
-      "created": "2026-12-05T13:27:01Z",
+      "version": "2026.12.06",
+      "created": "2026-12-06T08:17:17Z",
       "input_shape": [
         null,
         64,
@@ -64,43 +64,132 @@
       "export_checks": {
         "quantization": "float16",
         "metric": "accuracy",
-        "float_keras": 0.875,
-        "tfjs": 0.8733,
+        "float_keras": 0.9467,
+        "tfjs": 0.945,
         "drop_points": 0.17,
-        "max_abs_output_diff": 0.062016844749450684,
+        "max_abs_output_diff": 0.027308255434036255,
         "decision_agreement": 0.9983,
         "eval_inputs": 600,
-        "size_bytes": 920203,
+        "size_bytes": 2832011,
         "quantization_ok": true,
         "size_ok": true
       },
-      "threshold": 0.52,
+      "threshold": 0.545,
       "input_range": "0-255 greyscale replicated to 3 channels",
       "crop": "ml/eye_yawn/crops.py (see crop_spec.json)",
       "metrics": {
         "test": {
-          "n": 7973,
-          "positives": 2636,
-          "threshold": 0.52,
-          "accuracy": 0.8638,
-          "f1": 0.8226,
-          "auc": 0.9634,
+          "n": 12906,
+          "positives": 7510,
+          "threshold": 0.545,
+          "accuracy": 0.9405,
+          "f1": 0.9493,
+          "false_positive_rate": 0.0832,
+          "recall": 0.9575,
+          "auc": 0.9862,
           "confusion_matrix": [
             [
-              4369,
-              968
+              4947,
+              449
             ],
             [
-              118,
-              2518
+              319,
+              7191
             ]
-          ]
+          ],
+          "per_group": {
+            "mrl_s0001": {
+              "n": 3242,
+              "accuracy": 0.9497,
+              "false_positive_rate": 0.0742,
+              "recall": 0.968
+            },
+            "mrl_s0002": {
+              "n": 1114,
+              "accuracy": 0.9973,
+              "false_positive_rate": 0.0093,
+              "recall": 0.998
+            },
+            "mrl_s0008": {
+              "n": 832,
+              "accuracy": 0.9531,
+              "false_positive_rate": null,
+              "recall": 0.9531
+            },
+            "mrl_s0011": {
+              "n": 1648,
+              "accuracy": 0.9697,
+              "false_positive_rate": 0.3571,
+              "recall": 1.0
+            },
+            "mrl_s0016": {
+              "n": 1889,
+              "accuracy": 0.9222,
+              "false_positive_rate": 0.0867,
+              "recall": 0.9231
+            },
+            "mrl_s0020": {
+              "n": 704,
+              "accuracy": 0.9872,
+              "false_positive_rate": 0.0015,
+              "recall": 0.68
+            },
+            "mrl_s0021": {
+              "n": 987,
+              "accuracy": 0.7649,
+              "false_positive_rate": 0.2629,
+              "recall": 0.9407
+            },
+            "mrl_s0024": {
+              "n": 752,
+              "accuracy": 0.9082,
+              "false_positive_rate": 0.0896,
+              "recall": 0.9024
+            },
+            "mrl_s0031": {
+              "n": 1738,
+              "accuracy": 0.9678,
+              "false_positive_rate": 0.0033,
+              "recall": 0.7884
+            }
+          }
+        },
+        "calibrated_10s": {
+          "n": 12666,
+          "positives": 7510,
+          "threshold": "personal",
+          "accuracy": 0.9552,
+          "f1": 0.9618,
+          "false_positive_rate": 0.0392,
+          "recall": 0.9514,
+          "confusion_matrix": [
+            [
+              4954,
+              202
+            ],
+            [
+              365,
+              7145
+            ]
+          ],
+          "personal_thresholds": {
+            "mrl_s0001": 0.545,
+            "mrl_s0002": 0.545,
+            "mrl_s0008": 0.545,
+            "mrl_s0011": 0.914,
+            "mrl_s0016": 0.545,
+            "mrl_s0020": 0.545,
+            "mrl_s0021": 0.867,
+            "mrl_s0024": 0.762,
+            "mrl_s0031": 0.545
+          },
+          "calibration_images_per_person": 30
         }
       },
-      "status": "experimental, not loaded by the app: test accuracy 0.86 vs 0.95 target, 18% of open eyes called closed (ml/reports/eye_state_2026-12-05.json)"
+      "status": "shipped in the app (AI eye check, Settings) as a second opinion on borderline eye closures: test accuracy 0.941 at the fixed threshold, 0.955 with the 10 s per-driver calibration (target 0.95); open eyes called closed 8.3% -> 3.9%. Tested on MRL (infrared) people it never saw, not yet on phone-camera crops. Report: ml/reports/eye_state_2026-12-06.json"
     }
   },
   "not_shipped": {
-    "yawn": "failed on held-out subject (test AUC 0.47); Kaggle NTHU copy has 4 subjects and video-level labels. App keeps the MAR rule. Report: ml/reports/yawn_2026-12-05.json"
+    "yawn": "run 2: pooled leave-one-person-out F1 0.77 (target 0.85), AUC 0.97. Labels come from the MAR rule (frame relabelling), so the model cannot beat the app's MAR rule by construction; the Kaggle NTHU copy has 4 people. App keeps the MAR rule. Report: ml/reports/yawn_2026-12-06.json"
   }
 }

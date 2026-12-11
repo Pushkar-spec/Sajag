@@ -91,6 +91,10 @@ flowchart TD
 
 ---
 
+### 10 Dec | Advanced driver intelligence (beta)
+- Built behind flags (off by default): personal baseline, fatigue trend, context, adaptive alert delivery. See `ADVANCED_INTELLIGENCE.md` §5 for what is still open (evaluation, Hindi prompt review, lead-time script).
+- First to cut if time runs short: this whole layer (it is additive and off by default).
+
 ## 4. Risk Mitigation & Feature Cut Hierarchy
 
 Cut strictly in this order. Never cut into the **DO NOT CUT** list.

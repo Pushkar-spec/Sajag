@@ -4,7 +4,7 @@ never video or images: the schemas forbid unknown fields."""
 import json
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -25,6 +25,7 @@ from ..models import (
 )
 from ..services.geo import cell_key, round_coord
 from ..services.insert import insert_ignore
+from .telegram import notify_sos
 
 router = APIRouter(prefix="/api/v1", tags=["phone"])
 
@@ -153,10 +154,10 @@ def close_trip(
 
 @router.post("/sos", response_model=SosDelivered)
 def sos(
-    body: SosIn, dev: Device = Depends(current_device), s: Session = Depends(get_session)
+    body: SosIn, request: Request, dev: Device = Depends(current_device), s: Session = Depends(get_session)
 ) -> SosDelivered:
     _own_trip(s, dev, body.trip_id, create_at=utcnow())
-    insert_ignore(
+    is_new = insert_ignore(
         s,
         Sos.__table__,
         [
@@ -174,4 +175,7 @@ def sos(
     )
     notified = len(list(s.scalars(select(Link.viewer_id).where(Link.device_id == dev.id))))
     s.commit()
+    if is_new:  # a re-sent SOS (offline retry) must not message the contacts twice
+        bot = request.app.state.telegram
+        notified += notify_sos(s, bot, dev, body.risk_score, list(body.reasons), body.lat, body.lon)
     return SosDelivered(status="delivered", notified=notified)

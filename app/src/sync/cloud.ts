@@ -4,7 +4,7 @@
  */
 import { uuid } from '../lib/math';
 import type { RiskState } from '../types';
-import { ApiClient, type SosPayload } from './api';
+import { ApiClient, ApiError, type SosPayload } from './api';
 import { idbSyncStore, queueSos, saveSettings, type Settings } from './db';
 import { SyncWorker } from './SyncWorker';
 
@@ -58,6 +58,32 @@ export async function linkViewer(s: Settings, kind: 'family' | 'fleet', code: st
   if (!api) throw new Error('Connect to Sajag cloud first');
   await api.link(kind, code.trim());
 }
+
+function telegramError(e: unknown): Error {
+  if (e instanceof ApiError && e.status === 503)
+    return new Error('Telegram alerts are not set up on the server yet.');
+  if (e instanceof ApiError && e.status === 502)
+    return new Error('Telegram is not reachable: check the bot key on the server.');
+  return e instanceof Error ? e : new Error(String(e));
+}
+
+/** Telegram SOS alerts: an invite link to share, the contacts who opted in, and removing them. */
+export const telegram = {
+  async invite(s: Settings) {
+    const api = clientFor(s);
+    if (!api) throw new Error('Connect to Sajag cloud first');
+    return api.telegramInvite().catch((e) => Promise.reject(telegramError(e)));
+  },
+  async contacts(s: Settings) {
+    const api = clientFor(s);
+    if (!api) return [];
+    return api.telegramContacts().catch((e) => Promise.reject(telegramError(e)));
+  },
+  async removeAll(s: Settings) {
+    const api = clientFor(s);
+    if (api) await api.telegramRemoveAll().catch((e) => Promise.reject(telegramError(e)));
+  },
+};
 
 /** Deletes the device and all its data on the server (right to erase), then disconnects. */
 export async function eraseCloudData(s: Settings): Promise<Settings> {

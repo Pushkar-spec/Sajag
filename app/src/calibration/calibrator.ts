@@ -37,6 +37,21 @@ export function progress(b: CalibrationBuffer, t: number): number {
   return b.startT == null ? 0 : clamp((t - b.startT) / T.CALIBRATION_DURATION_MS, 0, 1);
 }
 
+/**
+ * Personal operating point of the eye-state model from the calibration's (open-eye) frames:
+ * max(base, 95th percentile of p_closed + 0.05). Returns null when there are too few model
+ * outputs, or when the model reads this driver's open eyes as closed (threshold above the cap),
+ * in which case the model stays off for the trip. Mirrors `calibrated()` in ml/eye_yawn/train.py.
+ */
+export function personalEyeThreshold(pClosed: number[]): number | null {
+  if (pClosed.length < T.EYE_MODEL_MIN_CALIB_FRAMES) return null;
+  const t = Math.max(
+    T.EYE_MODEL_BASE_THRESHOLD,
+    percentile(pClosed, T.EYE_MODEL_CALIB_QUANTILE) + T.EYE_MODEL_CALIB_MARGIN,
+  );
+  return t > T.EYE_MODEL_MAX_THRESHOLD ? null : Math.round(t * 1000) / 1000;
+}
+
 export type CalibrationResult =
   | { ok: true; profile: CalibrationProfile; warnings: string[] }
   | { ok: false; quality: Exclude<CalibrationProfile['quality'], 'good'>; hint: string };
@@ -78,6 +93,14 @@ export function finishCalibration(
     warnings.push('No motion sensor data: driving events assume an upright portrait mount.');
   }
 
+  const pClosed = faces.flatMap((f) => (f.pEyesClosed == null ? [] : [f.pEyesClosed]));
+  const eyeModelThreshold = personalEyeThreshold(pClosed);
+  if (eyeModelThreshold == null && pClosed.length >= T.EYE_MODEL_MIN_CALIB_FRAMES) {
+    warnings.push(
+      'AI eye check is off for this trip (it misread your open eyes); the eye-closure rule still works.',
+    );
+  }
+
   const earOpen = percentile(
     faces.map((f) => f.ear),
     T.CALIBRATION_EAR_OPEN_PERCENTILE,
@@ -96,8 +119,10 @@ export function finishCalibration(
       marClosed: median(faces.map((f) => f.mar)),
       neutralYawDeg: median(faces.map((f) => f.yawDeg)),
       neutralPitchDeg: median(faces.map((f) => f.pitchDeg)),
+      neutralRollDeg: median(faces.map((f) => f.rollDeg)),
       gravityPhone: gravity,
       forwardPhone: null,
+      eyeModelThreshold,
       quality: 'good',
     },
   };

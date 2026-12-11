@@ -123,4 +123,17 @@ export class ApiClient {
   eraseDevice() {
     return this.request('DELETE', '/api/v1/devices/me');
   }
+  /** A t.me invite link: a contact who opens it and taps Start gets this driver's SOS alerts. */
+  telegramInvite() {
+    return this.request<{ url: string; bot: string; expires_at: string }>(
+      'POST',
+      '/api/v1/devices/me/telegram/invite',
+    );
+  }
+  telegramContacts() {
+    return this.request<{ name: string; linked_at: string }[]>('GET', '/api/v1/devices/me/telegram/contacts');
+  }
+  telegramRemoveAll() {
+    return this.request('DELETE', '/api/v1/devices/me/telegram/contacts');
+  }
 }

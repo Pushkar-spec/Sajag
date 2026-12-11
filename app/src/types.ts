@@ -38,8 +38,15 @@ export interface CalibrationProfile {
   marClosed: number;
   neutralYawDeg: number;
   neutralPitchDeg: number;
+  /** Median head roll while calibrating (phone not perfectly upright). Missing = 0. */
+  neutralRollDeg?: number;
   gravityPhone: Vec3;
   forwardPhone: Vec3 | null;
+  /**
+   * Personal p_closed threshold of the eye-state model, set from the calibration's open eyes.
+   * null or missing: the model is off for this profile and eye closure uses EAR alone.
+   */
+  eyeModelThreshold?: number | null;
   quality: 'good' | 'low_light' | 'no_face' | 'moving';
 }
 
@@ -132,3 +139,128 @@ export interface TripSummary {
 }
 
 export type Language = 'en' | 'hi' | 'kn';
+
+// ---------- Advanced driver intelligence (docs/ADVANCED_INTELLIGENCE.md) ----------
+// Local, on-device types. None of these is synced: they never go into RiskEvent or TripSummary.
+
+export type Confidence = 'low' | 'medium' | 'high';
+
+/** A value with its provenance. `value` is null when unavailable: missing is never zero. */
+export interface Measurement<T> {
+  value: T | null;
+  confidence: Confidence;
+  /** Session-clock milliseconds. */
+  observedAt: number;
+  /** e.g. "face", "gps", "osm", "device-clock". */
+  source: string;
+  valid: boolean;
+  reason?: string;
+}
+
+export interface PersonalMetricBaseline {
+  metric: string;
+  sampleCount: number;
+  /** Eligible trips that contributed to this metric. */
+  tripCount: number;
+  median: number;
+  /** 20 %-trimmed mean: the centre trips are compared with (see robustStats.trimmedMean). */
+  center: number;
+  mad: number;
+  p10: number | null;
+  p90: number | null;
+  updatedAt: string;
+  quality: Confidence;
+}
+
+export type BaselineStatus = 'collecting' | 'provisional' | 'active' | 'stale' | 'disabled';
+
+export interface PersonalBaselineProfile {
+  schemaVersion: 1;
+  profileId: string;
+  /** Local pseudonymous id ("Driver 1"); never a real name. */
+  driverLocalId: string;
+  createdAt: string;
+  updatedAt: string;
+  baselineVersion: number;
+  status: BaselineStatus;
+  metrics: Record<string, PersonalMetricBaseline>;
+  /** Bounded sample reservoir per metric. Stays on the phone. */
+  samples: Record<string, number[]>;
+  /**
+   * Centre (trimmed mean) of each eligible trip, per metric (newest last, capped). Their spread
+   * is the day-to-day variation a new trip is compared against.
+   */
+  tripCenters?: Record<string, number[]>;
+  eligibleTripCount: number;
+  excludedTripCount: number;
+  lastEligibleTripAt: string | null;
+  /** Gravity direction of the phone mount the motion metrics were learned with. */
+  mountGravity: Vec3 | null;
+  qualityNotes: string[];
+}
+
+export interface PersonalDeviation {
+  metric: string;
+  currentValue: number;
+  baselineMedian: number;
+  /** The centre the z-score is measured from (trimmed mean). */
+  baselineCenter: number;
+  baselineP10: number | null;
+  baselineP90: number | null;
+  robustZScore: number;
+  direction: 'higher' | 'lower' | 'outside_range';
+  confidence: Confidence;
+  /** true only when reliable and in the metric's risk direction (may drive a non-critical insight). */
+  insightEligible: boolean;
+}
+
+export type TrendStatus = 'stable' | 'worsening' | 'persistent' | 'insufficient_data';
+
+export interface FatigueTrendState {
+  startedAt: number | null;
+  windowMs: number;
+  /** 0–100, trend evidence only; not the Driver Risk Score. */
+  trendScore: number;
+  slope: number | null;
+  confidence: Confidence;
+  indicators: string[];
+  coverage: number;
+  status: TrendStatus;
+  lastUpdatedAt: number;
+}
+
+export type DrivingContext = {
+  localTimeBucket: 'day' | 'evening' | 'night' | 'unknown';
+  tripDurationMs: number | null;
+  continuousDrivingMs: number | null;
+  roadClass: Measurement<string>;
+  speedLimitKmh: Measurement<number>;
+  speedKmh: Measurement<number>;
+  weather: Measurement<'rain' | 'clear' | 'fog' | 'unknown'>;
+  lighting: Measurement<'daylight' | 'low_light' | 'dark' | 'unknown'>;
+  contextConfidence: Confidence;
+};
+
+export interface ContextAdjustment {
+  factor: string;
+  multiplier: number;
+  applied: boolean;
+  reason: string;
+  confidence: Confidence;
+}
+
+export type AlertChannel = 'visual' | 'beep' | 'voice' | 'vibration' | 'rest_prompt' | 'sos';
+
+export interface AlertDeliveryRecord {
+  id: string;
+  /** One alert instance runs from leaving L0 until back at L0; escalations share it. */
+  instanceId: string;
+  alertLevel: AlertLevel;
+  selectedChannels: AlertChannel[];
+  promptKey: string;
+  startedAt: string;
+  acknowledgedAt: string | null;
+  dismissedAt: string | null;
+  outcome: 'acknowledged' | 'expired' | 'cancelled' | 'escalated' | 'unknown';
+  policyVersion: string;
+}

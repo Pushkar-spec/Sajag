@@ -3,7 +3,6 @@ import { useEffect, useState } from 'react';
 import { loadSettings, saveSettings, type Settings } from '../sync/db';
 import { startSync } from '../sync/cloud';
 import type { TripSummary } from '../types';
-import { getTripIntelligence } from '../sync/db';
 import type { TripIntelligence } from '../intelligence/tripIntelligence';
 import type { SignalSource } from '../sources/SampleBus';
 import { Onboarding } from './Onboarding';
@@ -66,12 +65,6 @@ export default function App() {
           onReplay={() => setRoute({ name: 'replay' })}
           onProfiles={() => setRoute({ name: 'profiles' })}
           onEditConsent={() => setRoute({ name: 'onboarding' })}
-          onOpenTrip={(summary) => {
-            setRoute({ name: 'summary', summary });
-            void getTripIntelligence(summary.tripId)
-              .then((intelligence) => intelligence && setRoute({ name: 'summary', summary, intelligence }))
-              .catch(() => undefined);
-          }}
         />
       );
     case 'profiles':

@@ -1,72 +1,51 @@
 /**
- * Driver Risk Score gauge (0–100), night-glass style (Patil's reference, 12 Dec 2026): a glowing
- * arc with ticks and a needle, the big number below and the state as a pill. The colour follows
- * the warning mode, so alarms stay red/amber.
+ * Driver Risk Score gauge (0–100), drawn like Patil's screenshot (12 Dec 2026): a semicircle with
+ * ticks and 0/25/50/75/100, the value arc in the warning colour, a needle from the hub, and the
+ * big number with "/ 100" under it. The colour follows the warning mode, so alarms stay red/amber.
  */
-export function Gauge({
-  value,
-  color,
-  label,
-  textColor = color,
-}: {
-  value: number;
-  color: string;
-  label: string;
-  /** Number/pill colour; white on the red/amber warning screens so it never blends in. */
-  textColor?: string;
-}) {
+export function Gauge({ value, color, label }: { value: number; color: string; label: string }) {
   const v = Math.max(0, Math.min(100, value));
-  const cx = 130;
-  const cy = 130;
-  const r = 100;
+  const cx = 150;
+  const cy = 150;
+  const r = 120;
   const c = Math.PI * r;
   const ang = Math.PI * (1 - v / 100); // 180° (left) .. 0° (right)
-  const nx = cx + (r - 50) * Math.cos(ang); // short needle: stays inside the 0/50/100 labels
-  const ny = cy - (r - 50) * Math.sin(ang);
-  const dx = cx + r * Math.cos(ang);
-  const dy = cy - r * Math.sin(ang);
-  const ticks = Array.from({ length: 21 }, (_, i) => i * 5);
+  const tip = (rad: number) => [cx + rad * Math.cos(ang), cy - rad * Math.sin(ang)];
+  const [nx, ny] = tip(r - 14);
   const arc = `M${cx - r} ${cy} A${r} ${r} 0 0 1 ${cx + r} ${cy}`;
+  const ticks = Array.from({ length: 21 }, (_, i) => i * 5);
   return (
     <div className="flex flex-col items-center">
       <svg
-        viewBox="0 0 260 150"
-        className="w-72 max-w-full"
+        viewBox="0 0 300 172"
+        className="w-full max-w-xs"
         role="img"
         aria-label={`Risk ${Math.round(v)}: ${label}`}
       >
-        <defs>
-          <filter id="gauge-glow" filterUnits="userSpaceOnUse" x="0" y="0" width="260" height="150">
-            <feGaussianBlur stdDeviation="5" result="b" />
-            <feMerge>
-              <feMergeNode in="b" />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
-        </defs>
-        {/* outer hairline ring */}
         <path
-          d={`M${cx - r - 16} ${cy} A${r + 16} ${r + 16} 0 0 1 ${cx + r + 16} ${cy}`}
+          d={`M${cx - r - 10} ${cy} A${r + 10} ${r + 10} 0 0 1 ${cx + r + 10} ${cy}`}
           fill="none"
-          stroke="rgba(148,163,184,0.18)"
-          strokeWidth="1"
+          stroke="rgba(125,211,252,0.28)"
+          strokeWidth="1.5"
         />
-        <path d={arc} fill="none" stroke="rgba(148,163,184,0.16)" strokeWidth="12" strokeLinecap="round" />
+        <path d={arc} fill="none" stroke="rgba(56,95,128,0.55)" strokeWidth="10" strokeLinecap="round" />
         <path
           d={arc}
           fill="none"
           stroke={color}
-          strokeWidth="12"
+          strokeWidth="10"
           strokeLinecap="round"
           strokeDasharray={`${(v / 100) * c} ${c}`}
-          filter="url(#gauge-glow)"
-          style={{ transition: 'stroke-dasharray 0.3s, stroke 0.3s' }}
+          style={{
+            transition: 'stroke-dasharray 0.3s, stroke 0.3s',
+            filter: `drop-shadow(0 0 6px ${color}88)`,
+          }}
         />
         {ticks.map((t) => {
           const a = Math.PI * (1 - t / 100);
           const major = t % 25 === 0;
-          const r1 = r - 14;
-          const r2 = r - (major ? 24 : 19);
+          const r1 = r - 18;
+          const r2 = r - (major ? 30 : 24);
           return (
             <line
               key={t}
@@ -74,68 +53,48 @@ export function Gauge({
               y1={cy - r1 * Math.sin(a)}
               x2={cx + r2 * Math.cos(a)}
               y2={cy - r2 * Math.sin(a)}
-              stroke={major ? 'rgba(226,232,240,0.75)' : 'rgba(148,163,184,0.35)'}
+              stroke={major ? 'rgba(226,232,240,0.85)' : 'rgba(148,163,184,0.45)'}
               strokeWidth={major ? 2 : 1}
             />
           );
         })}
-        {[0, 50, 100].map((t) => {
+        {[0, 25, 50, 75, 100].map((t) => {
           const a = Math.PI * (1 - t / 100);
           return (
             <text
               key={t}
-              x={cx + (r - 38) * Math.cos(a)}
-              y={cy - (r - 38) * Math.sin(a) + (t === 50 ? 4 : -2)}
+              x={cx + (r - 46) * Math.cos(a)}
+              y={cy - (r - 46) * Math.sin(a) + 4}
               textAnchor="middle"
               fontSize="11"
-              fill="rgba(203,213,225,0.8)"
+              fill="rgba(203,213,225,0.85)"
             >
               {t}
             </text>
           );
         })}
-        {/* needle */}
         <line
           x1={cx}
           y1={cy}
           x2={nx}
           y2={ny}
           stroke={color}
-          strokeWidth="4"
+          strokeWidth="6"
           strokeLinecap="round"
-          filter="url(#gauge-glow)"
           style={{ transition: 'all 0.3s' }}
         />
-        <circle
-          cx={dx}
-          cy={dy}
-          r="6"
-          fill="#fff"
-          filter="url(#gauge-glow)"
-          style={{ transition: 'all 0.3s' }}
-        />
-        <circle cx={cx} cy={cy} r="11" fill="#0b1226" stroke={color} strokeWidth="3" />
+        <circle cx={nx} cy={ny} r="3.5" fill="#fff" style={{ transition: 'all 0.3s' }} />
+        <circle cx={cx} cy={cy} r="11" fill="#0b1a36" stroke={color} strokeWidth="3" />
       </svg>
-      <div className="-mt-2 flex items-center gap-3">
+      <div className="-mt-1 flex items-baseline gap-2">
         <span
-          className="text-5xl font-extrabold tabular-nums"
-          style={{ color: textColor, textShadow: `0 0 18px ${color}66` }}
+          className="text-6xl font-bold tabular-nums"
+          style={{ color, textShadow: `0 0 18px ${color}55` }}
         >
           {Math.round(v)}
         </span>
-        <span
-          className="rounded-full px-3 py-1 text-sm font-bold"
-          style={{
-            color: textColor,
-            border: `1px solid ${textColor}88`,
-            background: `${color}1a`,
-            boxShadow: `0 0 14px ${color}33`,
-          }}
-        >
-          {label}
-        </span>
+        <span className="text-base font-semibold text-slate-400">/ 100</span>
       </div>
-      <div className="mt-1 text-[11px] uppercase tracking-widest text-slate-400">Driver risk score</div>
     </div>
   );
 }

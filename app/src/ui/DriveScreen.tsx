@@ -7,7 +7,13 @@ import { DriveSession, type DriverView, type SessionView } from '../engine/Drive
 import { SIGNATURE } from '../personalization/faceSignature';
 import { download } from '../sources/SessionRecorder';
 import { EVENT_LABELS } from '../config/i18n';
-import { FACE_ID_MATCH_DIST, FACE_ID_SWITCH_DIST, NO_FACE_WARN_MOVING_MS } from '../config/thresholds';
+import {
+  FACE_ID_MATCH_DIST,
+  FACE_ID_SWITCH_DIST,
+  NO_FACE_WARN_MOVING_MS,
+  WARN_EYES_MIN_SPEED_KMH,
+  WARN_MIN_SPEED_KMH,
+} from '../config/thresholds';
 import type { Settings } from '../sync/db';
 import type { SignalSource } from '../sources/SampleBus';
 import type { ReplaySource } from '../sources/ReplaySource';
@@ -21,14 +27,37 @@ import type { DriverChoice } from './Home';
 import { Gauge } from './Gauge';
 import { sendSos, syncNow } from '../sync/cloud';
 
-/** Screen per warning mode (alerts/warningModes.ts): what the driver sees. */
-const MODE_UI: Record<WarningMode, { label: string; bg: string; ring: string }> = {
-  none: { label: 'Monitoring', bg: 'bg-transparent', ring: '#22d3ee' },
-  low: { label: 'Heads up', bg: 'bg-transparent', ring: '#facc15' },
-  mid: { label: 'STAY ALERT', bg: 'bg-amber-900', ring: '#f59e0b' },
-  fatigue: { label: 'TAKE A BREAK', bg: 'bg-orange-950', ring: '#f97316' },
-  high: { label: 'WAKE UP', bg: 'bg-red-700', ring: '#ef4444' },
-  sos: { label: 'SOS', bg: 'bg-red-900', ring: '#ef4444' },
+/**
+ * Screen per warning mode (alerts/warningModes.ts): what the driver sees. Calm modes sit on the
+ * navy page; warnings turn the whole screen red/orange (Patil's screenshot, 12 Dec 2026).
+ */
+const MODE_UI: Record<WarningMode, { label: string; title: string; bg: string; ring: string }> = {
+  none: { label: 'Monitoring', title: 'Monitoring', bg: 'bg-transparent', ring: '#5ee0f5' },
+  low: { label: 'Heads up', title: 'Heads up', bg: 'bg-transparent', ring: '#facc15' },
+  mid: {
+    label: 'STAY ALERT',
+    title: 'Stay alert',
+    bg: 'bg-gradient-to-b from-[#3a0806] via-[#9a2f0c] to-[#f3b691]',
+    ring: '#fdba74',
+  },
+  fatigue: {
+    label: 'TAKE A BREAK',
+    title: 'Take a break',
+    bg: 'bg-gradient-to-b from-[#2e1405] via-[#9a4a0c] to-[#f2c58e]',
+    ring: '#fb923c',
+  },
+  high: {
+    label: 'WAKE UP',
+    title: 'Wake up!',
+    bg: 'bg-gradient-to-b from-[#5a0606] via-[#c81e1e] to-[#f87171]',
+    ring: '#ff6b6b',
+  },
+  sos: {
+    label: 'SOS',
+    title: 'SOS',
+    bg: 'bg-gradient-to-b from-[#450a0a] via-[#a11616] to-[#ef4444]',
+    ring: '#ff6b6b',
+  },
 };
 
 /** One line on screen for the cause of the current warning. */
@@ -159,9 +188,18 @@ export function DriveScreen({
   const warning = snap?.warning ?? null;
   const mode: WarningMode = warning?.mode ?? 'none';
   const ui = MODE_UI[mode];
-  // Calm modes sit on navy glass; warning modes keep their full red/amber screen (the glass would dim it).
-  const card = ui.bg === 'bg-transparent' ? 'glass' : 'border border-white/20 bg-black/20';
   const alarm = mode === 'high' || mode === 'sos';
+  const warned = mode === 'mid' || mode === 'fatigue' || alarm;
+  // Speed gate (Patil, 12 Dec): face warnings only at WARN_MIN_SPEED_KMH, eye closures once rolling.
+  const speed = snap?.speedKmh ?? null;
+  const gateNote =
+    speed == null
+      ? 'Speed unknown (no GPS yet): warnings are paused. Pick a demo speed to test.'
+      : speed < WARN_EYES_MIN_SPEED_KMH
+        ? 'Car stopped: warnings are paused.'
+        : speed < WARN_MIN_SPEED_KMH
+          ? `Below ${WARN_MIN_SPEED_KMH} km/h: only long eye closures are warned.`
+          : null;
   const countdown =
     snap?.countdownEndsAt != null ? Math.max(0, Math.ceil((snap.countdownEndsAt - snap.t) / 1000)) : null;
   const debug = settings.showDebug;
@@ -184,8 +222,8 @@ export function DriveScreen({
   return (
     <div className={`flex h-full flex-col ${ui.bg} transition-colors`}>
       {/* Top bar */}
-      <div className="mx-auto flex w-full max-w-xl items-center justify-between gap-2 p-3 text-xs">
-        <div className="flex items-center gap-2">
+      <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-2 px-4 py-3 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
           <ModeTag view={view} />
           {source.kind === 'replay' && <span className="rounded bg-indigo-700 px-2 py-1">REPLAY</span>}
           {source.kind === 'live' && (
@@ -237,32 +275,47 @@ export function DriveScreen({
           {view.calibHint && <p className="rounded bg-amber-900/60 p-2 text-amber-200">{view.calibHint}</p>}
         </div>
       ) : (
-        <div className="mx-auto flex min-h-0 w-full max-w-xl flex-1 flex-col items-center gap-3 overflow-y-auto px-4 pb-2">
-          <div className={`${card} relative w-full rounded-3xl px-3 pb-3 pt-4`}>
-            <Gauge
-              value={snap?.risk ?? 0}
-              color={ui.ring}
-              label={ui.label}
-              textColor={ui.bg === 'bg-transparent' ? ui.ring : '#ffffff'}
-            />
+        <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col gap-3 overflow-y-auto px-4 pb-2">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h1 className="text-4xl font-light tracking-tight sm:text-6xl">{ui.title}</h1>
+              {mode !== 'none' && warning?.reason && (
+                <p className={`mt-1 ${alarm ? 'text-xl font-bold' : 'text-base'} text-white/90`}>
+                  {warningText(mode, warning.reason)}
+                </p>
+              )}
+            </div>
             <div
               ref={previewRef}
-              className="absolute right-3 top-3 h-20 w-14 overflow-hidden rounded-xl border border-white/10 bg-black opacity-80"
+              className="h-16 w-14 shrink-0 overflow-hidden rounded-xl border border-white/20 bg-black sm:h-20 sm:w-16"
             />
           </div>
-          {mode !== 'none' && warning?.reason && (
-            <div
-              className={`w-full rounded-xl text-center font-semibold ${
-                mode === 'low'
-                  ? 'bg-yellow-400/20 px-3 py-1 text-sm text-yellow-100'
-                  : alarm
-                    ? 'bg-white px-4 py-3 text-2xl text-red-700'
-                    : 'bg-black/40 px-4 py-2 text-lg'
-              }`}
-            >
-              {warningText(mode, warning.reason)}
+          <div className="glass grid w-full items-center gap-5 rounded-3xl p-4 sm:p-6 md:grid-cols-2">
+            <div>
+              <h2 className="mb-1 text-center font-bold">Driver Risk Score</h2>
+              <Gauge value={snap?.risk ?? 0} color={ui.ring} label={ui.label} />
             </div>
-          )}
+            <div className="flex flex-col gap-3">
+              <div className="grid grid-cols-2 gap-3">
+                <Bar label="Fatigue" value={snap?.fatigue ?? 0} />
+                <Bar label="Driving" value={snap?.driving ?? 0} />
+              </div>
+              <div className="flex items-end justify-between rounded-xl bg-black/30 p-4">
+                <div>
+                  <div className="text-3xl font-bold tabular-nums">
+                    {snap?.speedKmh != null ? Math.round(snap.speedKmh) : '--'}
+                  </div>
+                  <div className="text-xs text-slate-400">km/h</div>
+                </div>
+                <div className="text-right">
+                  <div className="text-3xl font-bold tabular-nums">{snap?.limitKmh ?? '--'}</div>
+                  <div className="text-xs text-slate-400">
+                    limit{snap?.limitAdvisory || snap?.limitKmh == null ? ' (advisory)' : ''}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
           {(snap?.noFaceMs ?? 0) >= NO_FACE_WARN_MOVING_MS && (
             <div className="w-full rounded-xl bg-amber-500/90 px-4 py-2 text-center font-semibold text-slate-900">
               Can&apos;t see your face. Look at the road and check the camera.
@@ -311,23 +364,14 @@ export function DriveScreen({
               )}
             </div>
           )}
-          <div
-            className={`${card} grid w-full grid-cols-3 divide-x divide-white/10 rounded-2xl py-3 text-center`}
-          >
-            <Stat label="Fatigue" value={Math.round(snap?.fatigue ?? 0)} level={snap?.fatigue ?? 0} />
-            <Stat label="Driving" value={Math.round(snap?.driving ?? 0)} level={snap?.driving ?? 0} />
-            <Stat
-              label={`km/h · limit ${snap?.limitKmh ?? '--'}${snap?.limitAdvisory ? '*' : ''}`}
-              value={snap?.speedKmh != null ? Math.round(snap.speedKmh) : '--'}
-            />
-          </div>
-          <div className="flex min-h-8 w-full flex-wrap gap-2">
+          <div className="flex w-full flex-wrap gap-2">
             {(snap?.reasons ?? []).map((r) => (
               <span key={r} className="btn-ghost rounded-full px-3 py-1 text-sm">
                 {EVENT_LABELS[r] ?? r}
               </span>
             ))}
           </div>
+          {gateNote && <p className="text-xs text-sky-200">{gateNote}</p>}
           {!view.motionSeen && source.kind === 'live' && (
             <p className="text-xs text-amber-300">No motion sensor data yet: driving events are off.</p>
           )}
@@ -344,10 +388,8 @@ export function DriveScreen({
 
       {/* I'M OK: ≥ 25% of screen height, always reachable */}
       <button
-        className={`mx-3 rounded-3xl text-4xl font-black tracking-wide sm:mx-auto sm:w-full sm:max-w-xl ${
-          alarm
-            ? 'bg-white text-red-700'
-            : 'glow-cyan bg-gradient-to-b from-cyan-300 to-cyan-500 text-slate-900'
+        className={`mx-3 rounded-3xl text-5xl font-black tracking-wide shadow-xl sm:mx-auto sm:w-full sm:max-w-5xl ${
+          warned ? 'bg-white text-red-800' : 'bg-[#e4f6ff] text-[#0b2a4a]'
         }`}
         style={{ minHeight: '26vh' }}
         onClick={() => session.current?.imOk()}
@@ -355,12 +397,15 @@ export function DriveScreen({
         I&apos;M OK
       </button>
 
-      <div className="mx-auto flex w-full max-w-xl items-center justify-between gap-2 p-3 text-sm">
-        <button className="btn-ghost rounded-xl px-4 py-2" onClick={end}>
+      <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-2 px-4 py-3 text-sm">
+        <button className="rounded-lg border border-white/10 bg-[#1b2f52]/90 px-4 py-2" onClick={end}>
           End trip
         </button>
         {source.kind === 'live' && view.phase === 'driving' && (
-          <button className="btn-ghost rounded-xl px-4 py-2" onClick={toggleRecording}>
+          <button
+            className="rounded-lg border border-white/10 bg-[#1b2f52]/90 px-4 py-2"
+            onClick={toggleRecording}
+          >
             {view.recording ? 'Stop recording' : 'Record session'}
           </button>
         )}
@@ -385,20 +430,19 @@ export function DriveScreen({
   );
 }
 
-/** One stat of the glass row under the gauge: big number, small label; red/amber when high. */
-function Stat({ label, value, level }: { label: string; value: number | string; level?: number }) {
-  const color =
-    level == null
-      ? 'text-slate-100'
-      : level >= 60
-        ? 'text-red-400'
-        : level >= 40
-          ? 'text-amber-300'
-          : 'text-cyan-300';
+/** Fatigue / Driving score with a thin bar (red when high), as in Patil's screenshot. */
+function Bar({ label, value }: { label: string; value: number }) {
+  const v = Math.max(0, Math.min(100, value));
+  const color = v >= 60 ? 'bg-red-500' : v >= 40 ? 'bg-amber-400' : 'bg-cyan-300';
   return (
-    <div className="px-1">
-      <div className={`text-2xl font-bold tabular-nums ${color}`}>{value}</div>
-      <div className="text-[11px] text-slate-400">{label}</div>
+    <div className="rounded-xl bg-black/30 p-3">
+      <div className="flex justify-between text-sm">
+        <span>{label}</span>
+        <span className="tabular-nums">{Math.round(v)}</span>
+      </div>
+      <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-600/60">
+        <div className={`h-full ${color} transition-all`} style={{ width: `${v}%` }} />
+      </div>
     </div>
   );
 }

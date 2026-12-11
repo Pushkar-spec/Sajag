@@ -75,6 +75,8 @@ describe('drivers changing during one trip', () => {
     drive(e, 5 * 60_000, 10 * 60_000, 0.2);
     const end = e.finishIntelligence()!;
     expect(a?.eligible).toBe(true);
+    // One blink every 4 s = 15 blinks a minute.
+    expect(a?.blinksPerMin).toBeCloseTo(15, 0);
     expect(earOf(a)).toBeCloseTo(0.3, 2);
     expect(Math.min(...a!.samples.open_eye_ear!)).toBeGreaterThan(0.25);
     expect(end.record.profileId).toBe('B');

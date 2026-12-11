@@ -362,6 +362,7 @@ export class IntelligenceHub {
           samples,
           mountGravity: this.calibration.gravityPhone,
           now,
+          blinksPerMin: this.collector!.blinksPerMin(),
         };
         return { gate, devs, l };
       },

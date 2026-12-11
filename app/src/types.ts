@@ -203,6 +203,8 @@ export interface PersonalBaselineProfile {
   lastEligibleTripAt: string | null;
   /** Gravity direction of the phone mount the motion metrics were learned with. */
   mountGravity: Vec3 | null;
+  /** Normal blinks per minute, one value per learned trip (newest last; shown, not alarmed on). */
+  blinkRateTrips?: number[];
   qualityNotes: string[];
   /**
    * Face proportions measured during calibration (ratios of landmark distances: numbers only, no

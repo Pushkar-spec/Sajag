@@ -9,6 +9,7 @@ import { computeStatus, createProfile } from '../personalization/baselineEngine'
 import { deleteBaseline, listBaselines, saveBaseline } from '../personalization/baselineRepository';
 import type { Settings } from '../sync/db';
 import type { PersonalBaselineProfile } from '../types';
+import { DriverMetrics } from './DriverMetrics';
 
 const STATUS_LABEL: Record<string, string> = {
   collecting: 'Learning',
@@ -27,6 +28,7 @@ export function DriverProfiles({
 }) {
   const [profiles, setProfiles] = useState<PersonalBaselineProfile[]>([]);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
 
   const reload = () =>
     listBaselines()
@@ -75,40 +77,50 @@ export function DriverProfiles({
           const st = computeStatus(p, new Date());
           const active = settings.activeBaselineProfileId === p.profileId;
           return (
-            <li key={p.profileId} className="flex items-center justify-between gap-2">
-              <label className="flex items-center gap-2">
-                <input
-                  type="radio"
-                  name="baseline-profile"
-                  checked={active}
-                  onChange={() => onChange({ ...settings, activeBaselineProfileId: p.profileId })}
-                />
-                <span>
-                  {p.driverLocalId} · {STATUS_LABEL[st]} · {p.eligibleTripCount} trip(s)
-                </span>
-              </label>
-              {confirmDelete === p.profileId ? (
-                <span className="flex gap-1">
-                  <button className="rounded bg-red-700 px-2 py-1" onClick={() => void remove(p.profileId)}>
-                    Delete
-                  </button>
-                  <button className="rounded bg-slate-700 px-2 py-1" onClick={() => setConfirmDelete(null)}>
-                    Keep
-                  </button>
-                </span>
-              ) : (
-                <span className="flex gap-1">
-                  <button className="rounded bg-slate-700 px-2 py-1" onClick={() => void rename(p)}>
-                    Rename
-                  </button>
-                  <button
-                    className="rounded bg-slate-700 px-2 py-1"
-                    onClick={() => setConfirmDelete(p.profileId)}
-                  >
-                    Delete
-                  </button>
-                </span>
-              )}
+            <li key={p.profileId} className="flex flex-col">
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-2">
+                  <input
+                    type="radio"
+                    name="baseline-profile"
+                    checked={active}
+                    onChange={() => onChange({ ...settings, activeBaselineProfileId: p.profileId })}
+                  />
+                  <span>
+                    {p.driverLocalId} · {STATUS_LABEL[st]} · {p.eligibleTripCount} trip(s)
+                  </span>
+                </label>
+                {confirmDelete === p.profileId ? (
+                  <span className="flex gap-1">
+                    <button className="rounded bg-red-700 px-2 py-1" onClick={() => void remove(p.profileId)}>
+                      Delete
+                    </button>
+                    <button className="rounded bg-slate-700 px-2 py-1" onClick={() => setConfirmDelete(null)}>
+                      Keep
+                    </button>
+                  </span>
+                ) : (
+                  <span className="flex gap-1">
+                    <button
+                      className={`rounded px-2 py-1 ${open === p.profileId ? 'bg-sky-700' : 'bg-slate-700'}`}
+                      aria-expanded={open === p.profileId}
+                      onClick={() => setOpen(open === p.profileId ? null : p.profileId)}
+                    >
+                      Metrics
+                    </button>
+                    <button className="rounded bg-slate-700 px-2 py-1" onClick={() => void rename(p)}>
+                      Rename
+                    </button>
+                    <button
+                      className="rounded bg-slate-700 px-2 py-1"
+                      onClick={() => setConfirmDelete(p.profileId)}
+                    >
+                      Delete
+                    </button>
+                  </span>
+                )}
+              </div>
+              {open === p.profileId && <DriverMetrics profile={p} />}
             </li>
           );
         })}

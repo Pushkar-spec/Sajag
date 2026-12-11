@@ -46,6 +46,10 @@ export class TripCollector {
   private gravity: Vec3 | null = null;
   private lastGravityT: number | null = null;
   private tiltSince: number | null = null;
+  /** Blink rate: normal blinks counted, and time with the face in view (display only). */
+  private blinks = 0;
+  private faceMs = 0;
+  private lastFaceT: number | null = null;
 
   constructor(private readonly profile: CalibrationProfile) {}
 
@@ -64,12 +68,16 @@ export class TripCollector {
     lastClosure: { id: string; start: number; end: number } | null,
   ) {
     if (flags.inClosure && !f.faceFound) this.faceMissingInClosure = true;
+    if (f.faceFound && this.lastFaceT != null) this.faceMs += Math.min(f.t - this.lastFaceT, 500);
+    this.lastFaceT = f.faceFound ? f.t : null;
     // A finished closure: a normal blink may join the blink baseline.
     if (lastClosure && lastClosure.id !== this.seenClosureId) {
       this.seenClosureId = lastClosure.id;
       const g = blinkGate(lastClosure.end - lastClosure.start, !this.faceMissingInClosure);
-      if (g.ok) this.push('blink_duration_ms', lastClosure.end - lastClosure.start);
-      else this.reject(g);
+      if (g.ok) {
+        this.push('blink_duration_ms', lastClosure.end - lastClosure.start);
+        this.blinks += 1;
+      } else this.reject(g);
       this.faceMissingInClosure = false;
     }
     if (!flags.inClosure && f.faceFound) this.faceMissingInClosure = false;
@@ -140,6 +148,14 @@ export class TripCollector {
     step('brake', -v.fwdG, 'braking_g');
     step('accel', v.fwdG, 'accel_g');
     step('lat', Math.abs(v.latG), 'lateral_g');
+  }
+
+  /**
+   * Normal blinks per minute of face time this trip (display only: blink rate varies too much
+   * between people and situations to alarm on). Null under 1 minute of face time.
+   */
+  blinksPerMin(): number | null {
+    return this.faceMs >= 60_000 ? this.blinks / (this.faceMs / 60_000) : null;
   }
 
   /** Per-trip metrics, added once at trip end. */

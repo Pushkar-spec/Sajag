@@ -110,6 +110,8 @@ export interface TripLearning {
   /** The trip calibration's gravity direction (phone mount). */
   mountGravity: Vec3 | null;
   now: Date;
+  /** Normal blinks per minute this trip (display only; null = too little face time). */
+  blinksPerMin?: number | null;
 }
 
 /**
@@ -184,6 +186,8 @@ export function mergeTrip(prev: PersonalBaselineProfile, trip: TripLearning): Pe
     };
     p.metrics[m] = stat;
   }
+  if (trip.blinksPerMin != null && Number.isFinite(trip.blinksPerMin))
+    p.blinkRateTrips = [...(prev.blinkRateTrips ?? []), trip.blinksPerMin].slice(-MAX_TRIP_CENTERS);
   p.eligibleTripCount += 1;
   p.lastEligibleTripAt = iso;
   p.updatedAt = iso;

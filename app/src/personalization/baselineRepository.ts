@@ -51,6 +51,8 @@ export function validateProfile(x: unknown): PersonalBaselineProfile | null {
     if (h.version !== 1 || !ok(h.earOpen) || !ok(h.marClosed))
       out = { ...out, calibrationHistory: undefined };
   }
+  if (p.blinkRateTrips != null && !(Array.isArray(p.blinkRateTrips) && p.blinkRateTrips.every(isNum)))
+    out = { ...out, blinkRateTrips: undefined };
   // A broken face code or saved calibration only loses that part, never the driver.
   if (p.faceDescriptor != null) {
     const f = p.faceDescriptor as Record<string, unknown>;

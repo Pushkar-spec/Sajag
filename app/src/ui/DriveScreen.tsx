@@ -47,6 +47,7 @@ export function DriveScreen({
   useEffect(() => {
     const s = new DriveSession({
       source,
+      ownerName: settings.driverName,
       language: settings.language,
       onView: setView,
       onSos: (state, tripId, pos) => {
@@ -159,7 +160,7 @@ export function DriveScreen({
   return (
     <div className={`flex h-full flex-col ${ui.bg} transition-colors`}>
       {/* Top bar */}
-      <div className="flex items-center justify-between gap-2 p-3 text-xs">
+      <div className="mx-auto flex w-full max-w-xl items-center justify-between gap-2 p-3 text-xs">
         <div className="flex items-center gap-2">
           <span className="rounded bg-slate-700 px-2 py-1" title="Rules only: ML models not loaded yet">
             {snap?.mode === 'full' ? 'AI mode' : 'Basic mode'}
@@ -172,7 +173,16 @@ export function DriveScreen({
           )}
           {view.recording && <span className="animate-pulse rounded bg-red-600 px-2 py-1">● REC</span>}
         </div>
-        <span className="text-slate-300">{view.fps.toFixed(0)} fps</span>
+        <div className="flex items-center gap-2">
+          {source.kind === 'live' && (
+            <DriverChip
+              driver={view.driver}
+              calibrating={view.phase !== 'driving'}
+              onChoose={(c) => session.current?.setDriver(c)}
+            />
+          )}
+          <span className="text-slate-300">{view.fps.toFixed(0)} fps</span>
+        </div>
       </div>
 
       {view.phase === 'calibrating' ? (
@@ -192,7 +202,7 @@ export function DriveScreen({
           {view.calibHint && <p className="rounded bg-amber-900/60 p-2 text-amber-200">{view.calibHint}</p>}
         </div>
       ) : (
-        <div className="flex flex-1 flex-col items-center gap-3 overflow-hidden px-4">
+        <div className="mx-auto flex min-h-0 w-full max-w-xl flex-1 flex-col items-center gap-3 overflow-y-auto px-4 pb-2">
           <div className="relative">
             <Gauge value={snap?.risk ?? 0} color={ui.ring} label={ui.label} />
             <div
@@ -276,21 +286,20 @@ export function DriveScreen({
           {!view.motionSeen && source.kind === 'live' && (
             <p className="text-xs text-amber-300">No motion sensor data yet: driving events are off.</p>
           )}
-          {view.calibWarnings.map((w) => (
-            <p key={w} className="text-xs text-amber-300">
-              {w}
-            </p>
-          ))}
-          {view.driver && source.kind === 'live' && (
-            <DriverBanner driver={view.driver} onChoose={(c) => session.current?.setDriver(c)} />
-          )}
+          {view.calibWarnings
+            .filter((w) => view.motionSeen || !w.startsWith('No motion sensor'))
+            .map((w) => (
+              <p key={w} className="text-xs text-amber-300">
+                {w}
+              </p>
+            ))}
           {debug && <DebugPanel view={view} />}
         </div>
       )}
 
       {/* I'M OK: ≥ 25% of screen height, always reachable */}
       <button
-        className={`mx-3 rounded-3xl text-4xl font-black tracking-wide ${
+        className={`mx-3 rounded-3xl text-4xl font-black tracking-wide sm:mx-auto sm:w-full sm:max-w-xl ${
           level >= 2 ? 'bg-white text-red-700' : 'bg-emerald-500 text-slate-900'
         }`}
         style={{ minHeight: '26vh' }}
@@ -299,7 +308,7 @@ export function DriveScreen({
         I&apos;M OK
       </button>
 
-      <div className="flex items-center justify-between gap-2 p-3 text-sm">
+      <div className="mx-auto flex w-full max-w-xl items-center justify-between gap-2 p-3 text-sm">
         <button className="rounded-lg bg-slate-700 px-4 py-2" onClick={end}>
           End trip
         </button>
@@ -417,58 +426,62 @@ function IntelDebug({ view }: { view: SessionView }) {
   );
 }
 
-const DRIVER_TEXT: Record<DriverView['how'], (n: string) => string> = {
-  recognised: (n) => `Welcome back, ${n}`,
-  enrolled: (n) => `Learning your face as ${n}`,
-  new: (n) => `New driver: ${n}`,
-  fallback: (n) => `Driver: ${n} (face not measured)`,
-  chosen: (n) => `Driver: ${n}`,
-  none: () => 'Not learning from this trip',
+const DRIVER_HOW: Record<DriverView['how'], string> = {
+  recognised: 'recognised',
+  enrolled: 'face saved',
+  new: 'new driver',
+  fallback: 'face not measured',
+  chosen: 'chosen',
+  none: 'not learning',
 };
 
-/** Who the trip is learned for, with "Not me" to correct it (shown until dismissed). */
-function DriverBanner({
+/**
+ * Current driver, always visible in the top bar. Picked automatically (face proportions, no
+ * question); tapping the name only offers a correction if the app got it wrong.
+ */
+function DriverChip({
   driver,
+  calibrating,
   onChoose,
 }: {
-  driver: DriverView;
+  driver: DriverView | null;
+  calibrating: boolean;
   onChoose: (c: string | 'new' | null) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [hidden, setHidden] = useState(false);
-  if (hidden) return null;
+  if (!driver) {
+    return calibrating ? <span className="rounded bg-slate-700 px-2 py-1">Recognising driver…</span> : null;
+  }
   const pick = (c: string | 'new' | null) => {
     onChoose(c);
     setOpen(false);
   };
   return (
-    <div className="w-full rounded-xl bg-slate-800/90 p-2 text-sm">
-      <div className="flex items-center justify-between gap-2">
-        <span>{DRIVER_TEXT[driver.how](driver.name ?? '')}</span>
-        <span className="flex gap-1">
-          <button className="rounded bg-slate-700 px-2 py-1" onClick={() => setOpen(!open)}>
-            Not me
-          </button>
-          <button className="rounded bg-slate-700 px-2 py-1" onClick={() => setHidden(true)}>
-            OK
-          </button>
-        </span>
-      </div>
+    <div className="relative">
+      <button
+        className="rounded bg-emerald-700 px-2 py-1 font-semibold"
+        onClick={() => setOpen(!open)}
+        title="Tap if this is not you"
+      >
+        {driver.name ?? 'Unknown driver'}
+        <span className="ml-1 font-normal text-emerald-200">· {DRIVER_HOW[driver.how]}</span>
+      </button>
       {open && (
-        <div className="mt-2 flex flex-wrap gap-1">
+        <div className="absolute right-0 z-50 mt-1 flex w-56 flex-col gap-1 rounded-lg bg-slate-800 p-2 shadow-xl">
+          <span className="text-slate-400">Not {driver.name ?? 'this driver'}? Choose:</span>
           {driver.others.map((o) => (
             <button
               key={o.profileId}
-              className="rounded bg-emerald-600 px-2 py-1"
+              className="rounded bg-slate-700 px-2 py-1 text-left"
               onClick={() => pick(o.profileId)}
             >
               {o.name}
             </button>
           ))}
-          <button className="rounded bg-emerald-600 px-2 py-1" onClick={() => pick('new')}>
+          <button className="rounded bg-slate-700 px-2 py-1 text-left" onClick={() => pick('new')}>
             + New driver
           </button>
-          <button className="rounded bg-slate-600 px-2 py-1" onClick={() => pick(null)}>
+          <button className="rounded bg-slate-700 px-2 py-1 text-left" onClick={() => pick(null)}>
             Don&apos;t learn this trip
           </button>
         </div>

@@ -85,6 +85,8 @@ export interface DriverView {
 
 export interface DriveSessionOptions {
   source: SignalSource;
+  /** Name typed at setup: used for the first driver profile on this phone. */
+  ownerName?: string;
   language: Language;
   onView: (v: SessionView) => void;
   onSos?: (state: RiskState, tripId: string, pos: { lat: number | null; lon: number | null }) => void;
@@ -332,7 +334,10 @@ export class DriveSession {
       how = 'fallback';
     }
     if (!p) {
-      p = createProfile(`Driver ${this.profiles.length + 1}`, uuid(), new Date());
+      // The phone owner's name (from setup) names the first driver; later faces are "Driver N".
+      const owner = this.opts.ownerName?.trim();
+      const name = this.profiles.length === 0 && owner ? owner : `Driver ${this.profiles.length + 1}`;
+      p = createProfile(name, uuid(), new Date());
       this.profiles.push(p);
       if (how === 'fallback') how = 'new';
     }

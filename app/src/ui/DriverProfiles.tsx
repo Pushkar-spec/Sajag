@@ -43,6 +43,13 @@ export function DriverProfiles({
     onChange({ ...settings, activeBaselineProfileId: p.profileId });
   };
 
+  const rename = async (p: PersonalBaselineProfile) => {
+    const name = window.prompt('Driver name', p.driverLocalId)?.trim();
+    if (!name || name === p.driverLocalId) return;
+    await saveBaseline({ ...p, driverLocalId: name.slice(0, 40), updatedAt: new Date().toISOString() });
+    await reload();
+  };
+
   const remove = async (id: string) => {
     await deleteBaseline(id);
     setConfirmDelete(null);
@@ -57,7 +64,12 @@ export function DriverProfiles({
         nothing uploaded) and compares after about 5 trips. The 10-second calibration at the start of every
         trip already sets the alarm thresholds for whoever is driving.
       </p>
-      {profiles.length === 0 && <p className="text-slate-400">The first trip creates Driver 1.</p>}
+      {profiles.length === 0 && (
+        <p className="text-slate-400">
+          No drivers yet: the first trip learns {settings.driverName?.trim() || 'Driver 1'} automatically, and
+          a new face becomes a new driver.
+        </p>
+      )}
       <ul className="flex flex-col gap-1">
         {profiles.map((p) => {
           const st = computeStatus(p, new Date());
@@ -85,12 +97,17 @@ export function DriverProfiles({
                   </button>
                 </span>
               ) : (
-                <button
-                  className="rounded bg-slate-700 px-2 py-1"
-                  onClick={() => setConfirmDelete(p.profileId)}
-                >
-                  Delete
-                </button>
+                <span className="flex gap-1">
+                  <button className="rounded bg-slate-700 px-2 py-1" onClick={() => void rename(p)}>
+                    Rename
+                  </button>
+                  <button
+                    className="rounded bg-slate-700 px-2 py-1"
+                    onClick={() => setConfirmDelete(p.profileId)}
+                  >
+                    Delete
+                  </button>
+                </span>
               )}
             </li>
           );

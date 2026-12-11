@@ -41,6 +41,11 @@ export const CALIBRATION_MAX_ACC_STD_MS2 = 0.6;
 export const CALIBRATION_MIN_FRAMES = 30;
 
 // ---------- Face episodes (§3) ----------
+// Human reference (SCORING_AND_ALERTS.md §3, checked 11 Dec 2026): a normal blink lasts
+// 100–400 ms; sleepiness studies call blinks > 250–500 ms "long"; Euro NCAP defines a microsleep
+// as a 1–2 s eye closure and sleep as ≥ 3 s. Camera-measured closures are noisier, and shorter
+// values multiplied false alarms in simulation (500 ms long blink: 1.5 → 10 alarms/h; 1 s
+// microsleep: 69/h), so these stay at the conservative end.
 export const NORMAL_BLINK_MAX_MS = 400;
 export const LONG_BLINK_MS = 1000;
 export const MICROSLEEP_MS = 2000;

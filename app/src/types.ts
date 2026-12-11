@@ -184,7 +184,7 @@ export type BaselineStatus = 'collecting' | 'provisional' | 'active' | 'stale' |
 export interface PersonalBaselineProfile {
   schemaVersion: 1;
   profileId: string;
-  /** Local pseudonymous id ("Driver 1"); never a real name. */
+  /** Display name: the phone owner's name for the first driver, else "Driver N"; editable in Settings. */
   driverLocalId: string;
   createdAt: string;
   updatedAt: string;

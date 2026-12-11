@@ -75,6 +75,24 @@ as still closed while the face is missing, so the `microsleep` fires 2 s after t
 (or the face vanished), at any speed. A face lost after an upright, open-eyed frame (turning to a
 mirror) stays a `face_lost` distraction.
 
+**Why these numbers (checked 11 Dec 2026 against published data):**
+
+| Human reference | Value | Source | Sajag default |
+| :--- | :--- | :--- | :--- |
+| Normal blink duration | 100–400 ms (often 100–150 ms) | Harvard BioNumbers BNID 100706 and UCL, via [Wikipedia: Blink](https://en.wikipedia.org/wiki/Blink) | Normal blink < 400 ms |
+| Spontaneous blink rate | about 17 per minute at rest (men about 11, women about 19); about 4–5 per minute while reading | Bentivoglio et al. 1997, via Wikipedia; [optoelectronic eyelid study, PubMed 18565090](https://pubmed.ncbi.nlm.nih.gov/18565090/) | Not used as a trigger (varies too much between people) |
+| Slow / long blink in sleepiness studies | > 250, > 400 or > 500 ms, depending on the study; "behavioural microsleep" > 500 ms | Review [PMC10108649](https://pmc.ncbi.nlm.nih.gov/articles/PMC10108649/) | `long_blink` ≥ 1000 ms |
+| Microsleep | eye closure of 1–2 s; sleep = continued closure ≥ 3 s; warn immediately | [Euro NCAP Safe Driving – Driver Engagement protocol v1.1](https://www.euroncap.com/media/91704/euro-ncap-protocol-safe-driving-driver-engagement-v11.pdf) §1.3.3–1.3.4, §1.4.2 | `microsleep` ≥ 2000 ms (siren at speed) |
+| PERCLOS | share of time the eyes are ≥ 80% closed, over 1 min | Dinges et al. 1998 ([FHWA](https://rosap.ntl.bts.gov/view/dot/113)) | 60 s window; drowsy ≥ 15%, severe ≥ 30% |
+
+Sajag measures a closure from the camera (EAR below 70% of the driver's own open-eye value at
+15 fps), which reads a blink longer and noisier than an eyelid sensor. A simulation sweep (40 alert
+and 40 tiring simulated drivers, 11 Dec) tested the shorter literature values: `long_blink` 500 ms
+raised alert-driver alarms (L2+) from 1.5 to 10 per hour; `microsleep` 1.5 s to 33 per hour and
+1.0 s to 69 per hour, while the first cue to tiring drivers came only 0–3 min earlier. So the
+defaults stay at the conservative end (long blink 1 s, microsleep 2 s = the upper bound of Euro
+NCAP's 1–2 s). Retune only with labelled real drives.
+
 **Flicker:** a closure ends only after the eyes have looked open for 0.3 s (its end time is the
 first open frame), so landmark jitter on heavy eyelids cannot split one microsleep into blinks.
 

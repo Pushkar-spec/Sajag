@@ -8,6 +8,7 @@ import type { TripIntelligence } from '../intelligence/tripIntelligence';
 import type { SignalSource } from '../sources/SampleBus';
 import { Onboarding } from './Onboarding';
 import { Home, type DriverChoice } from './Home';
+import { ProfilePage } from './ProfilePage';
 import { DriveScreen } from './DriveScreen';
 import { ReplaySetup } from './ReplaySetup';
 import { SummaryScreen } from './SummaryScreen';
@@ -18,6 +19,7 @@ type Route =
   | { name: 'home' }
   | { name: 'drive'; source: SignalSource; driver: DriverChoice }
   | { name: 'replay' }
+  | { name: 'profiles' }
   | { name: 'summary'; summary: TripSummary; report?: unknown; intelligence?: TripIntelligence | null };
 
 export default function App() {
@@ -62,6 +64,7 @@ export default function App() {
           onSettings={save}
           onStart={(source, driver) => setRoute({ name: 'drive', source, driver })}
           onReplay={() => setRoute({ name: 'replay' })}
+          onProfiles={() => setRoute({ name: 'profiles' })}
           onEditConsent={() => setRoute({ name: 'onboarding' })}
           onOpenTrip={(summary) => {
             setRoute({ name: 'summary', summary });
@@ -69,6 +72,13 @@ export default function App() {
               .then((intelligence) => intelligence && setRoute({ name: 'summary', summary, intelligence }))
               .catch(() => undefined);
           }}
+        />
+      );
+    case 'profiles':
+      return (
+        <ProfilePage
+          activeId={settings?.activeBaselineProfileId ?? null}
+          onBack={() => setRoute({ name: 'home' })}
         />
       );
     case 'replay':

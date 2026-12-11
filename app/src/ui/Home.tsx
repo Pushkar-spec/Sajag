@@ -23,6 +23,7 @@ export function Home(props: {
   onSettings: (s: Settings) => void;
   onStart: (source: SignalSource, driver: DriverChoice) => void;
   onReplay: () => void;
+  onProfiles: () => void;
   onEditConsent: () => void;
   onOpenTrip: (t: TripSummary) => void;
 }) {
@@ -72,6 +73,9 @@ export function Home(props: {
 
       <button className="rounded-2xl bg-emerald-500 p-6 text-2xl font-bold text-slate-900" onClick={start}>
         Start drive
+      </button>
+      <button className="rounded-xl bg-slate-700 p-4 text-lg" onClick={props.onProfiles}>
+        Driver profiles
       </button>
       <button className="rounded-xl bg-slate-700 p-4 text-lg" onClick={props.onReplay}>
         Replay a recorded session

@@ -275,6 +275,14 @@ export const NO_FACE_REARM_MS = 1000;
 export const PARKED_SPEED_KMH = 5;
 export const PARKED_HOLD_MS = 30_000;
 
+// ---------- Speed gate for warnings (Patil, 12 Dec 2026) ----------
+// Head nod, looking away, yawn, face lost, fatigue and risk warnings (and the "I can't see your
+// face" voice) only at or above WARN_MIN_SPEED_KMH. Eye closures (long blink >= 1 s, eyes shut
+// >= 3 s) and driving events already from WARN_EYES_MIN_SPEED_KMH (the car is rolling). Unknown
+// speed (no GPS fix and no demo speed) counts as stopped: no warnings. Scores are still computed.
+export const WARN_MIN_SPEED_KMH = 20;
+export const WARN_EYES_MIN_SPEED_KMH = 1;
+
 // ---------- Five warning modes (Patil, 11 Dec 2026; alerts/warningModes.ts) ----------
 // The ladder above still scores and records levels; these modes decide what the driver sees
 // and hears. Product decisions, not validated thresholds.

@@ -65,6 +65,9 @@ import type {
   TripSummary,
 } from '../types';
 
+/** Motion events: these warn once the car is rolling; face events need WARN_MIN_SPEED_KMH. */
+const DRIVING_EVENTS = new Set<EventType>(['harsh_brake', 'rapid_accel', 'sharp_turn', 'swerve', 'speeding']);
+
 export interface EngineDeps {
   profile: CalibrationProfile;
   tripId?: string;
@@ -445,7 +448,11 @@ export class Engine {
     )
       this.faceCueT = t;
     const cueSaidIt = t - this.faceCueT < T.L1_REMIND_MIN_GAP_MS;
-    if (this.pendingNoFaceMs != null && this.ladder.level < 4 && !cueSaidIt)
+    // Speed gate (Patil, 12 Dec): see WARN_MIN_SPEED_KMH. Unknown speed counts as stopped.
+    const speedNow = this.speedKmh ?? 0;
+    const fast = speedNow >= T.WARN_MIN_SPEED_KMH;
+    const rolling = speedNow >= T.WARN_EYES_MIN_SPEED_KMH;
+    if (this.pendingNoFaceMs != null && this.ladder.level < 4 && !cueSaidIt && fast)
       actions.push({ kind: 'face_missing', ms: Math.round(this.pendingNoFaceMs) });
     this.pendingNoFaceMs = null;
     // Fatigue trend: evidence only. A rest prompt is spoken only when nothing louder is going on
@@ -460,7 +467,8 @@ export class Engine {
       tr?.prompt &&
       (tr.to === 'worsening' || tr.to === 'persistent') &&
       this.ladder.level <= 1 &&
-      !parkedNow
+      !parkedNow &&
+      fast
     )
       actions.push({ kind: 'trend_warning', status: tr.to });
     this.riskSum += st.risk;
@@ -471,13 +479,15 @@ export class Engine {
     const sp = this.speedKmh ?? 0;
     const warn = this.warnings.step({
       t,
-      closureMs: this.face.closure ? t - this.face.closure.start : 0,
+      // Eye closures warn once the car is rolling; below that (or speed unknown) they are ignored.
+      closureMs: this.face.closure && rolling ? t - this.face.closure.start : 0,
       openMs: this.openSinceT != null ? t - this.openSinceT : 0,
-      newEvents: this.newTypes,
+      newEvents: this.newTypes.filter((e) => (DRIVING_EVENTS.has(e) ? rolling : fast)),
       lookAwayAtSpeed:
-        distractionMs(this.face, t) >= T.OVERRIDE_LOOK_AWAY_MS && sp > T.OVERRIDE_LOOK_AWAY_MIN_KMH,
-      ladder: actions,
-      ladderLevel: this.ladder.level,
+        fast && distractionMs(this.face, t) >= T.OVERRIDE_LOOK_AWAY_MS && sp > T.OVERRIDE_LOOK_AWAY_MIN_KMH,
+      // Fatigue and risk warnings only at speed.
+      ladder: fast ? actions : [],
+      ladderLevel: fast ? this.ladder.level : 0,
       parked: this.speedKmh != null && this.speedKmh < T.PARKED_SPEED_KMH,
     });
     this.newTypes = [];

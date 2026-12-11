@@ -27,8 +27,16 @@ import {
   saveCalibration,
 } from '../sync/db';
 import { DEFAULT_FLAGS, intelligenceConfig, type SajagFeatureFlags } from '../config/intelligence';
-import { mergeTrip } from '../personalization/baselineEngine';
-import { loadBaseline, saveBaseline } from '../personalization/baselineRepository';
+import { createProfile, mergeTrip } from '../personalization/baselineEngine';
+import {
+  matchDriver,
+  nearestDriver,
+  SIGNATURE,
+  signatureFrom,
+  updateSignature,
+} from '../personalization/faceSignature';
+import { uuid } from '../lib/math';
+import { listBaselines, loadBaseline, saveBaseline } from '../personalization/baselineRepository';
 import type { TripIntelligence } from '../intelligence/tripIntelligence';
 import type { PersonalBaselineProfile } from '../types';
 import type { CalibrationProfile, FaceFeatures, Language, RiskState, Sample, TripSummary } from '../types';
@@ -51,6 +59,8 @@ export interface SessionView {
   motionSeen: boolean;
   /** Advanced intelligence record of the finished trip (null when every flag is off). */
   intelligence: TripIntelligence | null;
+  /** Who the trip belongs to (personal baseline), decided at the end of calibration. */
+  driver: DriverView | null;
   /** Eye-state model: 'off' when disabled in Settings; threshold is set by calibration. */
   eyeModel: {
     status: EyeModelStatus | 'off';
@@ -58,6 +68,19 @@ export interface SessionView {
     latencyMs: number;
     backend: string | null;
   };
+}
+
+export interface DriverView {
+  /** recognised: face proportions matched; enrolled: first face for an existing profile;
+   *  new: a face not seen before; fallback: no usable face measurement; chosen: "Not me";
+   *  none: this trip is not learned. */
+  how: 'recognised' | 'enrolled' | 'new' | 'fallback' | 'chosen' | 'none';
+  profileId: string | null;
+  name: string | null;
+  /** Face-proportion distance to the matched profile (debug, for tuning the threshold). */
+  distance: number | null;
+  /** Other drivers on this phone, for "Not me". */
+  others: { profileId: string; name: string }[];
 }
 
 export interface DriveSessionOptions {
@@ -112,9 +135,13 @@ export class DriveSession {
     recording: false,
     motionSeen: false,
     intelligence: null,
+    driver: null,
     eyeModel: { status: 'off', threshold: null, latencyMs: 0, backend: null },
   };
   private baseline: PersonalBaselineProfile | null = null;
+  /** All driver profiles on this phone (loaded at start) and this trip's face signature. */
+  private profiles: PersonalBaselineProfile[] = [];
+  private tripSignature: number[] | null = null;
   private lastLumaT = -Infinity;
   private lumaCanvas: HTMLCanvasElement | null = null;
 
@@ -162,7 +189,15 @@ export class DriveSession {
       }
       // Personal baseline: loaded before calibration ends; a missing or invalid record = off.
       const id = this.opts.intelligence?.baselineProfileId;
-      if (this.flags.personalizedBaseline && id) this.baseline = await loadBaseline(id).catch(() => null);
+      if (this.flags.personalizedBaseline) {
+        if (this.replay) {
+          // A replay never learns: the chosen profile is only used to compare.
+          if (id) this.baseline = await loadBaseline(id).catch(() => null);
+        } else {
+          this.profiles = await listBaselines().catch(() => []);
+          this.tracker.collectShape = true;
+        }
+      }
       await this.tracker.init();
       this.unsub = this.bus.subscribe((s) => this.onSample(s));
       // Replay wall clock: map session time 0 to "now" so night factor etc. follow the clock.
@@ -240,6 +275,7 @@ export class DriveSession {
 
   private finishCalibration() {
     const r = finishCalibration(this.calib, new Date(), { ignoreMotionGates: this.replay });
+    const frames = this.calib.frames;
     this.calib = createCalibrationBuffer();
     if (!r.ok) {
       this.alerts.say(r.quality === 'moving' ? 'calib_stop' : 'calib_face', true);
@@ -248,6 +284,8 @@ export class DriveSession {
     }
     this.alerts.say('calib_done', true);
     if (!this.replay) void saveCalibration(r.profile);
+    if (this.flags.personalizedBaseline && !this.replay) this.identifyDriver(frames, r.profile);
+    this.tracker.collectShape = false;
     this.startEngine(r.profile);
     this.update({
       phase: 'driving',
@@ -256,6 +294,78 @@ export class DriveSession {
       calibWarnings: r.warnings,
       eyeModel: { ...this.eyeModelView(), threshold: r.profile.eyeModelThreshold ?? null },
     });
+  }
+
+  /**
+   * Recognise the driver from the calibration's face proportions: a known face loads its profile,
+   * the first face seen for a profile without one enrols it, and a new face gets a new profile.
+   * Without a usable measurement, the only / last-used profile is kept.
+   */
+  private identifyDriver(frames: FaceFeatures[], cal: CalibrationProfile) {
+    const shapes = frames
+      .filter(
+        (f) =>
+          f.faceFound &&
+          f.shape &&
+          Math.abs(f.yawDeg - cal.neutralYawDeg) <= SIGNATURE.maxPoseDeg &&
+          Math.abs(f.pitchDeg - cal.neutralPitchDeg) <= SIGNATURE.maxPoseDeg,
+      )
+      .map((f) => f.shape!);
+    const sig = signatureFrom(shapes);
+    this.tripSignature = sig;
+    let how: DriverView['how'];
+    let distance: number | null = null;
+    let p: PersonalBaselineProfile | null = null;
+    if (sig) {
+      const m = matchDriver(sig, this.profiles);
+      distance = nearestDriver(sig, this.profiles)?.distance ?? null;
+      if (m) {
+        p = m.profile;
+        how = 'recognised';
+      } else {
+        p = this.profiles.find((x) => !x.faceSignature) ?? null;
+        how = p ? 'enrolled' : 'new';
+      }
+    } else {
+      const active = this.opts.intelligence?.baselineProfileId;
+      p = this.profiles.find((x) => x.profileId === active) ?? this.profiles[0] ?? null;
+      how = 'fallback';
+    }
+    if (!p) {
+      p = createProfile(`Driver ${this.profiles.length + 1}`, uuid(), new Date());
+      this.profiles.push(p);
+      if (how === 'fallback') how = 'new';
+    }
+    this.baseline = p;
+    this.update({ driver: this.driverView(how, distance) });
+  }
+
+  private driverView(how: DriverView['how'], distance: number | null): DriverView {
+    const b = this.baseline;
+    return {
+      how,
+      profileId: b?.profileId ?? null,
+      name: b?.driverLocalId ?? null,
+      distance,
+      others: this.profiles
+        .filter((p) => p.profileId !== b?.profileId)
+        .map((p) => ({ profileId: p.profileId, name: p.driverLocalId })),
+    };
+  }
+
+  /** "Not me": put this trip on another driver, a new driver ('new'), or nobody (null). */
+  setDriver(choice: string | 'new' | null) {
+    if (this.replay) return;
+    let p: PersonalBaselineProfile | null = null;
+    if (choice === 'new') {
+      p = createProfile(`Driver ${this.profiles.length + 1}`, uuid(), new Date());
+      this.profiles.push(p);
+    } else if (choice) {
+      p = this.profiles.find((x) => x.profileId === choice) ?? null;
+    }
+    this.baseline = p;
+    this.engine?.setBaseline(p);
+    this.update({ driver: this.driverView(p ? 'chosen' : 'none', null) });
   }
 
   /** Mean brightness of a 16×12 thumbnail of the frame (0–255), or null if unavailable. */
@@ -331,9 +441,15 @@ export class DriveSession {
       };
       if (!this.replay) await putAlertRecords(recs, intelligenceConfig.adaptiveAlerts.maxHistory);
     }
-    if (learning && this.baseline && record.baseline) {
-      const next = mergeTrip(this.baseline, learning);
-      record.baseline.statusAfter = next.status;
+    if (this.baseline && !this.replay) {
+      let next = this.baseline;
+      if (learning && record.baseline) {
+        next = mergeTrip(next, learning);
+        record.baseline.statusAfter = next.status;
+      }
+      // Remember this trip's face proportions so the driver is recognised next time.
+      if (this.tripSignature)
+        next = { ...next, faceSignature: updateSignature(next.faceSignature, this.tripSignature) };
       await saveBaseline(next);
       this.baseline = next;
     }

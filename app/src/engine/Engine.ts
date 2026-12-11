@@ -58,6 +58,7 @@ import type {
   FaceFeatures,
   GeoSample,
   MotionSample,
+  PersonalBaselineProfile,
   RiskEvent,
   RiskState,
   TripSummary,
@@ -281,6 +282,11 @@ export class Engine {
   }
 
   /** Driver pressed I'M OK. */
+  /** Driver corrected during the trip (see IntelligenceHub.setBaseline). */
+  setBaseline(baseline: PersonalBaselineProfile | null) {
+    this.intel?.setBaseline(baseline);
+  }
+
   imOk(t = this.t) {
     this.advance(t);
     this.speedingCueT = t;

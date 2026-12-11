@@ -66,6 +66,8 @@ export interface FaceFeatures {
   rollDeg: number;
   pEyesClosed: number | null;
   pYawn: number | null;
+  /** Face proportions (personalization/faceSignature.ts); only filled during calibration. */
+  shape?: number[];
 }
 
 // ---------- Events ----------
@@ -202,6 +204,11 @@ export interface PersonalBaselineProfile {
   /** Gravity direction of the phone mount the motion metrics were learned with. */
   mountGravity: Vec3 | null;
   qualityNotes: string[];
+  /**
+   * Face proportions measured during calibration (ratios of landmark distances: numbers only, no
+   * image), used to recognise this driver on later trips. `n` = trips averaged (capped).
+   */
+  faceSignature?: { version: 1; v: number[]; n: number };
 }
 
 export interface PersonalDeviation {

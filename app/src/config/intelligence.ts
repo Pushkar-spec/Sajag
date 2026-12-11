@@ -25,11 +25,20 @@ export interface SajagFeatureFlags {
 }
 
 /** Production default: everything off until its acceptance gates pass (spec Appendix A). */
-export const DEFAULT_FLAGS: SajagFeatureFlags = {
+/** Everything off: the app as it was before the advanced layer (tests compare against this). */
+export const FLAGS_OFF: SajagFeatureFlags = {
   personalizedBaseline: false,
   fatigueTrendPrediction: false,
   contextAwareRisk: false,
   adaptiveAlertDelivery: false,
+};
+
+/** Since 11 Dec 2026 (Patil): all four features are always on, with no switches in Settings. */
+export const DEFAULT_FLAGS: SajagFeatureFlags = {
+  personalizedBaseline: true,
+  fatigueTrendPrediction: true,
+  contextAwareRisk: true,
+  adaptiveAlertDelivery: true,
 };
 
 export const intelligenceConfig = {
@@ -159,8 +168,9 @@ export const intelligenceConfig = {
 } as const;
 
 /** Stored (possibly partial or missing) flags → a full set; unknown or missing = off. */
-export function resolveFlags(stored: Partial<SajagFeatureFlags> | undefined | null): SajagFeatureFlags {
-  const out = { ...DEFAULT_FLAGS };
-  for (const k of Object.keys(DEFAULT_FLAGS) as (keyof SajagFeatureFlags)[]) out[k] = stored?.[k] === true;
-  return out;
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- kept for callers passing stored settings
+export function resolveFlags(_stored?: Partial<SajagFeatureFlags> | null): SajagFeatureFlags {
+  // Switches stored by older builds are ignored: the features are always on. A feature that
+  // fails during a trip is still switched off for that trip by the IntelligenceHub guard.
+  return { ...DEFAULT_FLAGS };
 }

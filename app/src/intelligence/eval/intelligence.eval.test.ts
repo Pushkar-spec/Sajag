@@ -9,7 +9,7 @@
  */
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_FLAGS, type SajagFeatureFlags } from '../../config/intelligence';
+import { FLAGS_OFF, type SajagFeatureFlags } from '../../config/intelligence';
 import { createProfile, mergeTrip } from '../../personalization/baselineEngine';
 import type { PersonalBaselineProfile } from '../../types';
 import { runTrip } from './harness';
@@ -26,7 +26,7 @@ const ALL_ON: SajagFeatureFlags = {
   contextAwareRisk: true,
   adaptiveAlertDelivery: true,
 };
-const TREND_ONLY = { ...DEFAULT_FLAGS, fatigueTrendPrediction: true };
+const TREND_ONLY = { ...FLAGS_OFF, fatigueTrendPrediction: true };
 
 const pct = (xs: number[], q: number) => {
   if (!xs.length) return null;
@@ -114,7 +114,7 @@ describe('simulation evaluation', () => {
       let p = createProfile(`Driver ${i}`, `p${i}`, new Date('2026-11-01T08:00:00Z'));
       for (let k = 0; k < 6; k++) {
         const res = runTrip(d, alertPlan(r, 12 * MIN), r, {
-          flags: { ...DEFAULT_FLAGS, personalizedBaseline: true },
+          flags: { ...FLAGS_OFF, personalizedBaseline: true },
           baseline: p,
           wallStart: new Date(Date.UTC(2026, 10, 2 + k, 3)),
         });
@@ -124,7 +124,7 @@ describe('simulation evaluation', () => {
       profiles.push(p);
       const test = (plan: TripPlan, base: PersonalBaselineProfile) =>
         runTrip(d, plan, r, {
-          flags: { ...DEFAULT_FLAGS, personalizedBaseline: true },
+          flags: { ...FLAGS_OFF, personalizedBaseline: true },
           baseline: base,
           wallStart: new Date(Date.UTC(2026, 10, 10, 3)),
         })

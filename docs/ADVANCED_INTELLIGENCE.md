@@ -2,7 +2,7 @@
 
 Implementation notes for [`specs/ADVANCED_DRIVER_INTELLIGENCE_SPEC.md`](specs/ADVANCED_DRIVER_INTELLIGENCE_SPEC.md) (v1.0, 10 Dec 2026). That spec is the requirement; this file records what was built, the decisions taken, and what is **not** yet known.
 
-> **Status (10 Dec 2026):** implemented behind four feature flags, **all off by default**. Unit, scenario and engine-integration tests pass, and a simulation evaluation on 100 held-out simulated drivers is in [`evaluation/advanced_intelligence_sim.md`](evaluation/advanced_intelligence_sim.md) (trend: 86/100 fatiguing drivers warned a median 3.1 min before severe fatigue, 0 warnings in 66.7 h of alert driving; baseline: 1/100 false insights, 94/100 drowsier trips flagged; about 1 µs added per frame). **None of this is validated on real driving data.** Present simulation figures only as simulation figures.
+> **Status (11 Dec 2026):** the four features are **always on** (Patil, 11 Dec: no switches in Settings; `resolveFlags` ignores stored switches, and a feature that throws is still switched off for that trip). Drivers are recognised automatically from face proportions (D-11). Earlier: four feature flags, all off by default. Unit, scenario and engine-integration tests pass, and a simulation evaluation on 100 held-out simulated drivers is in [`evaluation/advanced_intelligence_sim.md`](evaluation/advanced_intelligence_sim.md) (trend: 86/100 fatiguing drivers warned a median 3.1 min before severe fatigue, 0 warnings in 66.7 h of alert driving; baseline: 1/100 false insights, 94/100 drowsier trips flagged; about 1 µs added per frame). **None of this is validated on real driving data.** Present simulation figures only as simulation figures.
 
 ## 1. What exists
 
@@ -42,7 +42,7 @@ The 97 tests that existed on `main` pass unchanged.
 | D-08 | Personalised L1 channels | Yes, within safe constraints. |
 | D-09 | L2+ can be disabled | No. |
 | D-10 | Dashboard gets baseline | No. |
-| D-11 | Multiple drivers | Explicit local profiles ("Driver 1", "Driver 2"); "Who is driving?" at Start when there are two or more; "Someone else" = not learned. No face recognition. |
+| D-11 | Multiple drivers | Since 11 Dec (Patil's choice): recognised automatically from **face proportions** measured during calibration (`personalization/faceSignature.ts`: 13 ratios of rigid-landmark distances over the outer-eye distance, median of the near-frontal calibration frames; numbers only, no image or embedding, stays on the phone). Mean abs log-ratio ≤ 0.03 = same driver; a known face loads its profile, the first face for a profile without one enrols it, a new face creates "Driver N". The drive screen shows who was recognised with **Not me** (another driver, new driver, or don't learn this trip). The threshold is a starting value, **not validated on real faces** (tested on synthetic faces only: pose, scale and jitter invariance); the debug panel shows the nearest-face distance for tuning. Before 11 Dec: "Who is driving?" at Start. |
 | D-12 | Vehicle / mount change | A lasting (≥ 10 s) change of gravity direction > 20° during a trip excludes the trip; a mount different from the learned one restarts the motion metrics. |
 
 ### Notes where the spec and the existing system had to be reconciled
@@ -55,8 +55,8 @@ The 97 tests that existed on `main` pass unchanged.
 
 ## 4. How to try it
 
-1. Home → Settings → *Advanced intelligence (beta)*: switch on the capabilities.
-2. Personal baseline: *+ New driver profile*. It shows *Collecting* until about 5 eligible trips (good calibration, driver confirmed, not a replay, phone not remounted).
+1. Nothing to switch on: the features are always on. Home → Settings → *Drivers on this phone* lists the recognised drivers (delete one to erase what was learned).
+2. Personal baseline: the first trip creates *Driver 1*; a new face creates the next driver. It shows *Learning* until about 5 eligible trips (good calibration, not a replay, phone not remounted).
 3. Turn on *Show debug values*: the drive screen shows baseline status, trend status / score / coverage, the context multiplier and its inputs, and any capability errors.
 4. Trip summary: *Sajag insights (beta)* shows the personal comparison (when active), the trend outcome and the context used.
 

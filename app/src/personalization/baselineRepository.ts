@@ -39,6 +39,10 @@ export function validateProfile(x: unknown): PersonalBaselineProfile | null {
     }
   }
   if (!Array.isArray(p.qualityNotes)) return null;
+  if (p.faceSignature != null) {
+    const f = p.faceSignature as Record<string, unknown>;
+    if (f.version !== 1 || !isNum(f.n) || !Array.isArray(f.v) || !f.v.every(isNum)) return null;
+  }
   return x as PersonalBaselineProfile;
 }
 

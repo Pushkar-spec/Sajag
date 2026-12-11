@@ -7,6 +7,7 @@ import { FaceLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
 import type { FaceFeatures } from '../../types';
 import type { EyeStateModel } from './EyeStateModel';
 import { ear, headPoseFromMatrix, mar } from './features';
+import { shapeVector } from '../../personalization/faceSignature';
 
 export class FaceTracker {
   private lm: FaceLandmarker | null = null;
@@ -15,6 +16,8 @@ export class FaceTracker {
   delegate: 'GPU' | 'CPU' = 'GPU';
   /** Optional eye-state model (second opinion on eye closure); null = rules only. */
   eyeModel: EyeStateModel | null = null;
+  /** Set during calibration: also return the face proportions used to recognise the driver. */
+  collectShape = false;
 
   async init(): Promise<void> {
     const base = import.meta.env.BASE_URL;
@@ -78,6 +81,7 @@ export class FaceTracker {
       ...pose,
       pEyesClosed: this.eyeModel?.predict(video, video.videoWidth, video.videoHeight, pts, t) ?? null,
       pYawn: null,
+      ...(this.collectShape ? { shape: shapeVector(pts, aspect) ?? undefined } : {}),
     };
   }
 

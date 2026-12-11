@@ -3,7 +3,8 @@
  * large I'M OK button (≥ 25% of the screen height). Full-screen red at L2+, SOS countdown at L4.
  */
 import { useEffect, useRef, useState } from 'react';
-import { DriveSession, type SessionView } from '../engine/DriveSession';
+import { DriveSession, type DriverView, type SessionView } from '../engine/DriveSession';
+import { SIGNATURE } from '../personalization/faceSignature';
 import { download } from '../sources/SessionRecorder';
 import { EVENT_LABELS } from '../config/i18n';
 import { NO_FACE_WARN_MOVING_MS } from '../config/thresholds';
@@ -60,8 +61,8 @@ export function DriveScreen({
         flags: resolveFlags(settings.intelligence),
         baselineProfileId: driver.baselineProfileId,
         driverConfirmed: driver.driverConfirmed,
-        l1Voice: settings.l1Voice !== false,
-        l1Haptic: !!settings.l1Haptic,
+        l1Voice: true,
+        l1Haptic: true,
       },
     });
     session.current = s;
@@ -280,6 +281,9 @@ export function DriveScreen({
               {w}
             </p>
           ))}
+          {view.driver && source.kind === 'live' && (
+            <DriverBanner driver={view.driver} onChoose={(c) => session.current?.setDriver(c)} />
+          )}
           {debug && <DebugPanel view={view} />}
         </div>
       )}
@@ -364,6 +368,13 @@ function DebugPanel({ view }: { view: SessionView }) {
         {view.eyeModel.threshold != null ? ` ≥${view.eyeModel.threshold.toFixed(2)}` : ' (rules only)'}
         {view.eyeModel.latencyMs ? ` ${view.eyeModel.latencyMs} ms` : ''}
       </span>
+      {view.driver && (
+        <span className="col-span-3">
+          driver {view.driver.how} {view.driver.name ?? '-'} nearest face{' '}
+          {view.driver.distance != null ? view.driver.distance.toFixed(3) : '--'} (match ≤{' '}
+          {SIGNATURE.matchThreshold})
+        </span>
+      )}
       <IntelDebug view={view} />
     </div>
   );
@@ -403,5 +414,65 @@ function IntelDebug({ view }: { view: SessionView }) {
         <span className="col-span-3 text-red-300">intel errors: {JSON.stringify(i.errors)}</span>
       )}
     </>
+  );
+}
+
+const DRIVER_TEXT: Record<DriverView['how'], (n: string) => string> = {
+  recognised: (n) => `Welcome back, ${n}`,
+  enrolled: (n) => `Learning your face as ${n}`,
+  new: (n) => `New driver: ${n}`,
+  fallback: (n) => `Driver: ${n} (face not measured)`,
+  chosen: (n) => `Driver: ${n}`,
+  none: () => 'Not learning from this trip',
+};
+
+/** Who the trip is learned for, with "Not me" to correct it (shown until dismissed). */
+function DriverBanner({
+  driver,
+  onChoose,
+}: {
+  driver: DriverView;
+  onChoose: (c: string | 'new' | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [hidden, setHidden] = useState(false);
+  if (hidden) return null;
+  const pick = (c: string | 'new' | null) => {
+    onChoose(c);
+    setOpen(false);
+  };
+  return (
+    <div className="w-full rounded-xl bg-slate-800/90 p-2 text-sm">
+      <div className="flex items-center justify-between gap-2">
+        <span>{DRIVER_TEXT[driver.how](driver.name ?? '')}</span>
+        <span className="flex gap-1">
+          <button className="rounded bg-slate-700 px-2 py-1" onClick={() => setOpen(!open)}>
+            Not me
+          </button>
+          <button className="rounded bg-slate-700 px-2 py-1" onClick={() => setHidden(true)}>
+            OK
+          </button>
+        </span>
+      </div>
+      {open && (
+        <div className="mt-2 flex flex-wrap gap-1">
+          {driver.others.map((o) => (
+            <button
+              key={o.profileId}
+              className="rounded bg-emerald-600 px-2 py-1"
+              onClick={() => pick(o.profileId)}
+            >
+              {o.name}
+            </button>
+          ))}
+          <button className="rounded bg-emerald-600 px-2 py-1" onClick={() => pick('new')}>
+            + New driver
+          </button>
+          <button className="rounded bg-slate-600 px-2 py-1" onClick={() => pick(null)}>
+            Don&apos;t learn this trip
+          </button>
+        </div>
+      )}
+    </div>
   );
 }

@@ -74,7 +74,7 @@ export class IntelligenceHub {
   private startT: number | null = null;
 
   constructor(
-    private readonly deps: IntelligenceDeps,
+    private deps: IntelligenceDeps,
     private readonly calibration: CalibrationProfile,
     private readonly replay: boolean,
     private readonly wallClock: (t: number) => Date,
@@ -82,6 +82,16 @@ export class IntelligenceHub {
     this.flags = { ...deps.flags };
     if (this.flags.personalizedBaseline && deps.baseline) this.collector = new TripCollector(calibration);
     if (this.flags.fatigueTrendPrediction) this.trend = new FatigueTrendEngine();
+  }
+
+  /**
+   * The driver was corrected during the trip ("Not me"): compare with, and learn into, another
+   * profile, or (null) none at all.
+   */
+  setBaseline(baseline: PersonalBaselineProfile | null) {
+    this.deps = { ...this.deps, baseline, driverConfirmed: baseline != null };
+    if (this.flags.personalizedBaseline && baseline && !this.collector && !this.replay)
+      this.collector = new TripCollector(this.calibration);
   }
 
   /** Runs f; on error switches the capability off for this trip and returns the fallback. */

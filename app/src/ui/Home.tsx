@@ -41,6 +41,10 @@ export function Home(props: {
 
   /** Start tap: with more than one local driver profile, ask who is driving first. */
   const start = async () => {
+    // Inside the tap, before any await: audio unlock and iOS motion permission need the gesture
+    // (after an await, iOS Safari no longer counts it as a tap, and alarms stay silent).
+    primeAudio();
+    const motion = requestMotionPermission();
     if (resolveFlags(settings.intelligence).personalizedBaseline) {
       const profiles = await listBaselines().catch(() => []);
       if (profiles.length > 1) {
@@ -48,18 +52,20 @@ export function Home(props: {
         return;
       }
       const only = profiles[0];
-      return begin({ baselineProfileId: only?.profileId ?? null, driverConfirmed: !!only });
+      return begin({ baselineProfileId: only?.profileId ?? null, driverConfirmed: !!only }, motion);
     }
-    return begin({ baselineProfileId: null, driverConfirmed: false });
+    return begin({ baselineProfileId: null, driverConfirmed: false }, motion);
   };
 
-  const begin = async (driver: DriverChoice) => {
+  /** `motion`: the permission request already started in the Start tap, if any. */
+  const begin = async (driver: DriverChoice, motion?: Promise<boolean>) => {
+    // A chooser button is its own tap: unlock audio and ask for motion here, before any await.
+    primeAudio();
+    const motionReq = motion ?? requestMotionPermission();
     setChooser(null);
     if (driver.baselineProfileId && driver.baselineProfileId !== settings.activeBaselineProfileId)
       props.onSettings({ ...settings, activeBaselineProfileId: driver.baselineProfileId });
-    // Must run inside the tap handler: audio unlock and iOS motion permission need a user gesture.
-    primeAudio();
-    const motionOk = await requestMotionPermission();
+    const motionOk = await motionReq;
     if (!motionOk) setMsg('Motion sensors were not allowed. Driving events will not be detected.');
     if (!window.isSecureContext) {
       setMsg('Sajag needs HTTPS for the camera and sensors. Open it from an https:// address.');

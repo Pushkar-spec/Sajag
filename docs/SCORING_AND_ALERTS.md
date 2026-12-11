@@ -140,7 +140,7 @@ The night and long-trip factors are defined once in `fusion/scores.ts` (`nightFa
 `agree = F ≥ 40 AND D ≥ 30` at any point in the last 30 s.
 
 **Safety overrides** (alarm without agreement). These are kept deliberately narrow because the cost of a miss is a crash:
-1. `microsleep` while speed > 20 km/h.
+1. `microsleep` while speed > 20 km/h, or while the speed is unknown (no GPS fix; since 11 Dec 2026).
 2. `look_away` or `face_lost` ≥ 4 s while speed > 40 km/h.
 
 > Design note for the team: the deck says both signals must agree. We keep that for everything except these two cases, because a 2-second eye closure at 60 km/h means about 33 m driven blind, and a smooth highway may produce no driving signal at all. Mention this in the pitch as a deliberate choice.
@@ -173,6 +173,8 @@ The night and long-trip factors are defined once in `fusion/scores.ts` (`nightFa
 - The I'm OK cooldown suppresses agreement-based re-entry at that level for 2 minutes; a safety override still fires during the cooldown ("L2 alarms are never suppressed by cooldowns").
 - The rest suggestion forced by three I'm OK presses is a voice prompt only; it does not arm the SOS countdown.
 - PERCLOS only triggers L3 once at least 30 s of face history exists, so a few closed frames at trip start cannot read as "100%".
+- In F, PERCLOS is multiplied by `min(1, face history / 60 s)` (missing history counts as open), so one blink just after calibration cannot raise a cue (11 Dec 2026).
+- The microsleep override also applies when the speed is **unknown** (no GPS fix, indoors, tunnel): only a known parked speed keeps the no-siren rule. When parked, a microsleep gets three loud beeps and "Wake up!" every time instead of the soft L1 cue (11 Dec 2026).
 - `microsleep` is emitted the moment closure reaches 2 s (not when the eyes reopen), then updated with the final duration under the same event id.
 
 ```mermaid

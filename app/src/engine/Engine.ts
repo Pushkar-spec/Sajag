@@ -184,7 +184,7 @@ export class Engine {
       // The microsleep event repeats on every frame while the eyes stay closed, so the score's
       // hold (F_MICROSLEEP_HOLD_MS) counts from when the eyes reopen, not from the 2 s mark.
       if (e.type === 'microsleep') this.lastMicrosleepT = f.t;
-      if (e.type === 'microsleep' && isNew && (this.speedKmh ?? 0) > T.OVERRIDE_MICROSLEEP_MIN_KMH) {
+      if (e.type === 'microsleep' && isNew && this.microsleepAtSpeed()) {
         this.pendingNewMicrosleep = true;
       }
       this.record(e);
@@ -307,9 +307,18 @@ export class Engine {
     );
   }
 
+  /**
+   * A microsleep counts as "at speed" above OVERRIDE_MICROSLEEP_MIN_KMH, and also when the speed
+   * is unknown (no GPS fix yet, indoors, tunnel): eyes shut for 2 s must never be met with only a
+   * soft beep because the GPS is silent. A known low speed (parked) keeps the gentler cue.
+   */
+  private microsleepAtSpeed(): boolean {
+    return this.speedKmh == null || this.speedKmh > T.OVERRIDE_MICROSLEEP_MIN_KMH;
+  }
+
   private override(): OverrideKind | null {
     const sp = this.speedKmh ?? 0;
-    if (this.face.closure?.emitted && sp > T.OVERRIDE_MICROSLEEP_MIN_KMH) return 'microsleep';
+    if (this.face.closure?.emitted && this.microsleepAtSpeed()) return 'microsleep';
     if (distractionMs(this.face, this.t) >= T.OVERRIDE_LOOK_AWAY_MS && sp > T.OVERRIDE_LOOK_AWAY_MIN_KMH) {
       return 'look_away';
     }
@@ -319,7 +328,9 @@ export class Engine {
   private computeState(t: number): RiskState {
     const c = countsInWindow(this.face, t);
     const F = fatigueScore({
-      perclos: perclos(this.face),
+      // Until a full window of face history exists, missing time counts as eyes open, so one
+      // blink in the first frames after calibration cannot read as "100% closed" and beep.
+      perclos: perclos(this.face) * Math.min(1, perclosCoverageMs(this.face) / T.PERCLOS_WINDOW_MS),
       longBlinks5min: c.longBlinks,
       yawns5min: c.yawns,
       nods5min: c.nods,

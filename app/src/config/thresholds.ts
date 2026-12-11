@@ -21,6 +21,11 @@
  *   reopen (before: from the 2 s detection mark, so a long closure could drop the score while
  *   the eyes were still shut). The alarm is unchanged: the microsleep override still raises L2
  *   at once, and a second microsleep within 10 min still starts the SOS countdown.
+ * - 2026-12-11: phone test: the first long eye closure was sometimes only a red screen and a
+ *   soft beep. With no GPS speed (indoors, no fix yet) the microsleep override did not apply;
+ *   unknown speed now counts as moving for the microsleep override (a known parked speed keeps
+ *   the no-siren rule, with a loud wake cue instead). PERCLOS in F is scaled by its face history
+ *   until a full PERCLOS_WINDOW_MS exists, so one blink right after calibration no longer beeps.
  */
 
 // ---------- Calibration (§1) ----------

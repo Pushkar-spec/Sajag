@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { FaceFeatures } from '../types';
 import {
   addFrame,
+  addGeo,
   addMotion,
   addSpeed,
   createCalibrationBuffer,
@@ -58,6 +59,34 @@ describe('calibration', () => {
       addFrame(b, f(t));
       addSpeed(b, 15);
     }
+    expect(finishCalibration(b)).toMatchObject({ ok: false, quality: 'moving' });
+  });
+
+  it('still asks to stop the car for a real GPS speed', () => {
+    const b = createCalibrationBuffer();
+    for (let t = 0; t < 10_000; t += 66) {
+      addFrame(b, f(t));
+      addGeo(b, { speedKmh: 50 });
+    }
+    expect(finishCalibration(b)).toMatchObject({ ok: false, quality: 'moving' });
+  });
+
+  it('calibrates with a simulated speed (parked desk demo)', () => {
+    const b = createCalibrationBuffer();
+    for (let t = 0; t < 10_000; t += 66) {
+      addFrame(b, f(t));
+      addGeo(b, { speedKmh: 50, simulated: true });
+    }
+    expect(finishCalibration(b).ok).toBe(true);
+  });
+
+  it('a real moving GPS fix still blocks, even with simulated samples too', () => {
+    const b = createCalibrationBuffer();
+    for (let t = 0; t < 10_000; t += 66) {
+      addFrame(b, f(t));
+      addGeo(b, { speedKmh: 50, simulated: true });
+    }
+    addGeo(b, { speedKmh: 30 });
     expect(finishCalibration(b)).toMatchObject({ ok: false, quality: 'moving' });
   });
 

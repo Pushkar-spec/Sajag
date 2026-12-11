@@ -7,7 +7,7 @@ import * as T from '../config/thresholds';
 import {
   addFrame,
   addMotion,
-  addSpeed,
+  addGeo,
   createCalibrationBuffer,
   finishCalibration,
   progress,
@@ -193,7 +193,7 @@ export class DriveSession {
     if (this.recorder.active) this.recorder.add(s);
     if (this.view.phase === 'calibrating') {
       if (s.kind === 'motion') addMotion(this.calib, s.accG);
-      else addSpeed(this.calib, s.speedKmh);
+      else addGeo(this.calib, s);
       return;
     }
     if (!this.engine) return;

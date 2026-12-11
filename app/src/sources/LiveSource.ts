@@ -130,6 +130,7 @@ export class LiveSource implements SignalSource {
           speedKmh: sim,
           accuracyM: 5,
           heading: null,
+          simulated: true,
         });
       }, 1000);
     }

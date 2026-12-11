@@ -16,7 +16,7 @@
  *   z 2 → 2.5. Still not validated on real drives.
  */
 
-/** Appendix A: each capability can be switched off on its own. All default to off. */
+/** Appendix A capabilities. Always on since 11 Dec 2026 (see DEFAULT_FLAGS); the hub can still switch one off for a trip if it fails. */
 export interface SajagFeatureFlags {
   personalizedBaseline: boolean;
   fatigueTrendPrediction: boolean;
